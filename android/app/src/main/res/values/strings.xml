@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MOHO</string>
+    <string name="title_activity_main">MOHO</string>
+    <string name="package_name">com.example.moho</string>
+    <string name="custom_url_scheme">com.example.moho</string>
+</resources>
