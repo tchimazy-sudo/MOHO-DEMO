@@ -19,6 +19,8 @@ export const BonesPanel: React.FC<BonesPanelProps> = ({ viewModel }) => {
   const [draftName, setDraftName] = useState('');
 
   const treeNodes = BoneHierarchy.buildTree(viewModel.bones);
+  const layerNameById = new Map(viewModel.character.layers.map((l) => [l.id, l.name]));
+  const switchById = new Map(viewModel.switchGroups.map((sg) => [sg.id, sg]));
 
   const startRename = (boneId: string, currentName: string) => {
     setEditingBoneId(boneId);
@@ -163,6 +165,26 @@ export const BonesPanel: React.FC<BonesPanelProps> = ({ viewModel }) => {
                     </div>
                   )}
                 </div>
+
+                {/* Show linked Switch Group with active layer highlighted */}
+                {(() => {
+                  const linkedSgId = viewModel.boneSwitches[bone.id];
+                  const linkedSg = linkedSgId ? switchById.get(linkedSgId) : null;
+                  if (!linkedSg) return null;
+                  const activeLayerId = linkedSg.layers[linkedSg.currentIndex];
+                  const activeLayerName = activeLayerId
+                    ? layerNameById.get(activeLayerId) ?? 'Layer'
+                    : 'Empty';
+                  return (
+                    <div className="mt-1 pl-5 text-[11px] text-[#9CA3AF] flex items-center gap-1 truncate">
+                      <span>Switch: {linkedSg.name}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#60A5FA] font-medium truncate">
+                        {activeLayerName}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
             );
           })

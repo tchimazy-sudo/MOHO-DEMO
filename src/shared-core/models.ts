@@ -1,4 +1,11 @@
 import type { BindPoints, Bone } from './rigModels';
+import type {
+  AudioTrack,
+  BoneKeyframe,
+  BoneSwitch,
+  SwitchGroup,
+  SwitchKeyframe,
+} from './animateModels';
 
 export type DrawTool =
   | 'PEN'
@@ -46,6 +53,13 @@ export interface Character {
   layers: Layer[];
   bones?: Bone[];
   pointBindings?: BindPoints;
+  switchGroups?: SwitchGroup[];
+  switchKeyframes?: SwitchKeyframe[];
+  audioTrack?: AudioTrack | null;
+  boneSwitches?: BoneSwitch;
+  boneKeyframes?: BoneKeyframe[];
+  fps?: number;
+  totalFrames?: number;
   createdAt: string;
   updatedAt: string;
 }

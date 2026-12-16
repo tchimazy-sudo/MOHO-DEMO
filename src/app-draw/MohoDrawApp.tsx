@@ -11,7 +11,7 @@ export const MohoDrawApp: React.FC = () => {
   const [layersOpen, setLayersOpen] = useState(false);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#141619] text-[#F1F3F5] overflow-hidden">
+    <div className="h-full w-full flex flex-col bg-[#141619] text-[#F1F3F5] overflow-hidden">
       <TopBar
         viewModel={viewModel}
         layersOpen={layersOpen}

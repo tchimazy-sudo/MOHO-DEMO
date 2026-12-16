@@ -4,11 +4,15 @@ import {
   BindPointsHelper,
   Bone,
   BoneHierarchy,
+  BoneSwitch,
+  BoneSwitchHelper,
   Character,
   DEFAULT_BONE_COLOR,
+  Layer,
   RigTool,
   SmartBoneConfig,
   StagePoint,
+  SwitchGroup,
   createBoneFromEndpoints,
   createDefaultCharacter,
   distanceBetween,
@@ -20,6 +24,7 @@ import {
 } from '../shared-core';
 
 const RIG_AUTOSAVE_KEY = 'moho_rig_autosave_v1';
+const STUDIO_SHARED_KEY = 'moho_studio_shared_v1';
 const MAX_HISTORY = 60;
 
 function cloneCharacter(char: Character): Character {
@@ -29,14 +34,12 @@ function cloneCharacter(char: Character): Character {
 function loadInitialCharacter(): Character {
   if (typeof window !== 'undefined') {
     try {
+      const shared = window.localStorage.getItem(STUDIO_SHARED_KEY);
+      if (shared) return parseMohoFile(shared);
       const savedRig = window.localStorage.getItem(RIG_AUTOSAVE_KEY);
-      if (savedRig) {
-        return parseMohoFile(savedRig);
-      }
+      if (savedRig) return parseMohoFile(savedRig);
       const savedDraw = window.localStorage.getItem('moho_draw_autosave_v1');
-      if (savedDraw) {
-        return parseMohoFile(savedDraw);
-      }
+      if (savedDraw) return parseMohoFile(savedDraw);
     } catch {
       // Ignore corrupt autosave
     }
@@ -53,9 +56,12 @@ export interface RigViewModel {
   character: Character;
   bones: Bone[];
   pointBindings: BindPoints;
+  switchGroups: SwitchGroup[];
+  boneSwitches: BoneSwitch;
   activeTool: RigTool;
   selectedBoneId: string | null;
   selectedBone: Bone | null;
+  selectedSwitchGroupId: string | null;
   activeBoneColor: string;
   activeBoneStrength: number;
   zoom: number;
@@ -67,6 +73,7 @@ export interface RigViewModel {
 
   setActiveTool: (tool: RigTool) => void;
   selectBone: (boneId: string | null) => void;
+  selectSwitchGroup: (switchGroupId: string | null) => void;
   setActiveBoneColor: (color: string) => void;
   setActiveBoneStrength: (strength: number) => void;
   setZoom: (zoom: number) => void;
@@ -94,6 +101,22 @@ export interface RigViewModel {
 
   toggleLayerVisibility: (layerId: string) => void;
 
+  // Switch Group + Bone Switch actions
+  convertLayersToSwitchGroup: (name: string, layerIds: string[]) => SwitchGroup | null;
+  createMouthVowelSwitchGroup: (name?: string) => SwitchGroup;
+  addSwitchLayer: (switchGroupId: string, layerName: string) => void;
+  renameSwitchGroup: (switchGroupId: string, name: string) => void;
+  renameSwitchLayer: (layerId: string, name: string) => void;
+  reorderSwitchLayer: (
+    switchGroupId: string,
+    layerId: string,
+    direction: 'up' | 'down'
+  ) => void;
+  deleteSwitchLayer: (switchGroupId: string, layerId: string) => void;
+  deleteSwitchGroup: (switchGroupId: string) => void;
+  setSwitchCurrentIndex: (switchGroupId: string, index: number) => void;
+  linkBoneToSwitchGroup: (boneId: string, switchGroupId: string | null) => void;
+
   openMohoFile: (file: File) => Promise<void>;
   saveMohoFile: () => void;
   dismissToast: () => void;
@@ -103,6 +126,9 @@ export function useRigViewModel(): RigViewModel {
   const [character, setCharacter] = useState<Character>(() => loadInitialCharacter());
   const [activeTool, setActiveTool] = useState<RigTool>('BONE');
   const [selectedBoneId, setSelectedBoneId] = useState<string | null>(null);
+  const [selectedSwitchGroupId, setSelectedSwitchGroupId] = useState<string | null>(
+    () => loadInitialCharacter().switchGroups?.[0]?.id ?? null
+  );
   const [activeBoneColor, setActiveBoneColorState] = useState<string>(DEFAULT_BONE_COLOR);
   const [activeBoneStrength, setActiveBoneStrengthState] = useState<number>(80);
   const [zoom, setZoomState] = useState<number>(0.85);
@@ -125,6 +151,8 @@ export function useRigViewModel(): RigViewModel {
 
   const bones = character.bones ?? [];
   const pointBindings = character.pointBindings ?? {};
+  const switchGroups = character.switchGroups ?? [];
+  const boneSwitches = character.boneSwitches ?? {};
   const selectedBone = bones.find((b) => b.id === selectedBoneId) ?? null;
 
   const showToast = useCallback((msg: string) => {
@@ -137,14 +165,21 @@ export function useRigViewModel(): RigViewModel {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  // Keep selectedBoneId valid if bones change
   useEffect(() => {
     if (selectedBoneId && !bones.some((b) => b.id === selectedBoneId)) {
       setSelectedBoneId(null);
     }
   }, [bones, selectedBoneId]);
 
-  // Sync color/strength controls with selected bone
+  useEffect(() => {
+    if (
+      selectedSwitchGroupId &&
+      !switchGroups.some((sg) => sg.id === selectedSwitchGroupId)
+    ) {
+      setSelectedSwitchGroupId(switchGroups[0]?.id ?? null);
+    }
+  }, [switchGroups, selectedSwitchGroupId]);
+
   useEffect(() => {
     if (selectedBone) {
       setActiveBoneColorState(selectedBone.color);
@@ -152,11 +187,12 @@ export function useRigViewModel(): RigViewModel {
     }
   }, [selectedBone]);
 
-  // Autosave Rig workspace locally
+  // Persist to rig & shared studio autosave
   useEffect(() => {
     try {
-      const payload = JSON.stringify({ format: 'moho-draw-v1', version: 1, character });
+      const payload = JSON.stringify({ format: 'moho-draw-v1', version: 2, character });
       window.localStorage.setItem(RIG_AUTOSAVE_KEY, payload);
+      window.localStorage.setItem(STUDIO_SHARED_KEY, payload);
     } catch {
       // Ignore storage quota errors
     }
@@ -231,7 +267,6 @@ export function useRigViewModel(): RigViewModel {
     setPanOffset({ x: 0, y: 0 });
   }, []);
 
-  // BUG FIX #1: createBone works anywhere (including empty space), chains to selectedBoneId if set
   const createBone = useCallback(
     (start: StagePoint, end: StagePoint): Bone => {
       pushUndoSnapshot();
@@ -243,7 +278,6 @@ export function useRigViewModel(): RigViewModel {
           ? selectedBoneIdRef.current
           : null;
 
-      // If tapped with minimal drag, create a clean 70px upright bone; otherwise use exact start->end
       const dragLen = distanceBetween(start, end);
       const effectiveEnd: StagePoint =
         dragLen < 10 ? { x: start.x, y: start.y - 70 } : end;
@@ -270,13 +304,11 @@ export function useRigViewModel(): RigViewModel {
     [activeBoneColor, activeBoneStrength, pushUndoSnapshot]
   );
 
-  // BUG FIX #2: Hit-test tip first for rotation, then bone body for selection/move
   const hitTestBone = useCallback((stagePt: StagePoint): BoneHitResult | null => {
     const currentBones = characterRef.current.bones ?? [];
     const tipThreshold = 16 / Math.max(0.25, zoomRef.current);
     const bodyThreshold = 16 / Math.max(0.25, zoomRef.current);
 
-    // Search top-most (last created) first
     for (let i = currentBones.length - 1; i >= 0; i--) {
       const bone = currentBones[i];
       const tip = getBoneTip(bone);
@@ -343,6 +375,7 @@ export function useRigViewModel(): RigViewModel {
         updatedAt: new Date().toISOString(),
         bones: BoneHierarchy.deleteBone(prev.bones ?? [], boneId),
         pointBindings: BindPointsHelper.unbindBone(prev.pointBindings ?? {}, boneId),
+        boneSwitches: BoneSwitchHelper.unlinkBone(prev.boneSwitches ?? {}, boneId),
       }));
       if (selectedBoneIdRef.current === boneId) {
         setSelectedBoneId(null);
@@ -351,7 +384,6 @@ export function useRigViewModel(): RigViewModel {
     [pushUndoSnapshot]
   );
 
-  // BUG FIX #4: Reparent bone safely (prevents self/circular parentage)
   const reparentBone = useCallback(
     (childId: string, newParentId: string | null): boolean => {
       const currentBones = characterRef.current.bones ?? [];
@@ -449,13 +481,11 @@ export function useRigViewModel(): RigViewModel {
     [pushUndoSnapshot]
   );
 
-  // BUG FIX #3: BIND_POINTS binds tapped vector point to the selected bone
   const bindPointAt = useCallback(
     (stagePt: StagePoint): boolean => {
       const currentBones = characterRef.current.bones ?? [];
-      let boneId = selectedBoneIdRef.current;
+      const boneId = selectedBoneIdRef.current;
 
-      // Search visible layers top-to-bottom for a point within hit tolerance
       const ptThreshold = 18 / Math.max(0.25, zoomRef.current);
       let closestPtId: string | null = null;
       let bestDist = ptThreshold;
@@ -485,13 +515,12 @@ export function useRigViewModel(): RigViewModel {
           pointBindings: BindPointsHelper.bindPoint(
             prev.pointBindings ?? {},
             closestPtId!,
-            boneId!
+            boneId
           ),
         }));
         return true;
       }
 
-      // If no point was tapped, allow tapping a bone directly to switch active bone for binding
       const hitBone = hitTestBone(stagePt);
       if (hitBone) {
         setSelectedBoneId(hitBone.boneId);
@@ -537,7 +566,6 @@ export function useRigViewModel(): RigViewModel {
         return true;
       }
 
-      // If tapped directly on a bone with UNBIND, unbind all points from that bone
       const hitBone = hitTestBone(stagePt);
       if (hitBone) {
         const boundCount = BindPointsHelper.getBoundPointIds(
@@ -564,7 +592,6 @@ export function useRigViewModel(): RigViewModel {
     [hitTestBone, pushUndoSnapshot, showToast]
   );
 
-  // Read-only Layers Panel action (visibility only)
   const toggleLayerVisibility = useCallback(
     (layerId: string) => {
       pushUndoSnapshot();
@@ -579,6 +606,266 @@ export function useRigViewModel(): RigViewModel {
     [pushUndoSnapshot]
   );
 
+  // Switch Group: Convert selected layers to Switch Group
+  const convertLayersToSwitchGroup = useCallback(
+    (name: string, layerIds: string[]): SwitchGroup | null => {
+      const validIds = layerIds.filter((id) =>
+        characterRef.current.layers.some((l) => l.id === id)
+      );
+      if (validIds.length === 0) {
+        showToast('Select at least one layer to convert into a Switch Group.');
+        return null;
+      }
+      pushUndoSnapshot();
+      const newGroup: SwitchGroup = {
+        id: generateId('switch'),
+        name: name.trim() || `Switch ${(characterRef.current.switchGroups?.length ?? 0) + 1}`,
+        layers: validIds,
+        currentIndex: 0,
+      };
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        switchGroups: [...(prev.switchGroups ?? []), newGroup],
+      }));
+      setSelectedSwitchGroupId(newGroup.id);
+      showToast(`Created Switch Group "${newGroup.name}"`);
+      return newGroup;
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  const createMouthVowelSwitchGroup = useCallback(
+    (name = 'Mouth'): SwitchGroup => {
+      pushUndoSnapshot();
+      const vowelNames = ['Mouth Rest', 'Mouth A', 'Mouth E', 'Mouth I', 'Mouth O', 'Mouth U'];
+      const cx = characterRef.current.width / 2;
+      const cy = characterRef.current.height / 2 + 40;
+
+      // Create clean mouth vector shapes per vowel so Mouth A/E/I/O/U look visibly distinct!
+      const newLayers: Layer[] = vowelNames.map((label, idx) => {
+        const layerId = generateId('layer');
+        const pts: Array<{ id: string; x: number; y: number }> = [];
+        if (idx === 0) {
+          // Rest: horizontal line
+          pts.push(
+            { id: generateId('pt'), x: cx - 32, y: cy },
+            { id: generateId('pt'), x: cx + 32, y: cy }
+          );
+        } else {
+          // Vowel mouth opening ellipse scaled per vowel
+          const rx = idx === 4 || idx === 5 ? 20 : 34;
+          const ry = idx === 1 ? 26 : idx === 2 ? 14 : idx === 3 ? 10 : idx === 4 ? 24 : 16;
+          for (let s = 0; s < 8; s++) {
+            const ang = (s / 8) * Math.PI * 2;
+            pts.push({
+              id: generateId('pt'),
+              x: cx + Math.cos(ang) * rx,
+              y: cy + Math.sin(ang) * ry,
+            });
+          }
+        }
+
+        return {
+          id: layerId,
+          name: label,
+          visible: true,
+          opacity: 1,
+          strokes: [
+            {
+              id: generateId('stroke'),
+              points: pts,
+              color: '#18181B',
+              fillColor: idx === 0 ? null : '#991B1B',
+              strokeWidth: 4,
+              closed: idx !== 0,
+              shapeKind: idx === 0 ? 'line' : 'circle',
+            },
+          ],
+        };
+      });
+
+      const newGroup: SwitchGroup = {
+        id: generateId('switch'),
+        name,
+        layers: newLayers.map((l) => l.id),
+        currentIndex: 0,
+      };
+
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        layers: [...newLayers, ...prev.layers],
+        switchGroups: [...(prev.switchGroups ?? []), newGroup],
+      }));
+      setSelectedSwitchGroupId(newGroup.id);
+      showToast(`Created "${name}" Switch Group (Rest, A, E, I, O, U)`);
+      return newGroup;
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  const addSwitchLayer = useCallback(
+    (switchGroupId: string, layerName: string) => {
+      const trimmed = layerName.trim();
+      if (!trimmed) return;
+      pushUndoSnapshot();
+      const newLayerId = generateId('layer');
+      const newLayer: Layer = {
+        id: newLayerId,
+        name: trimmed,
+        visible: true,
+        opacity: 1,
+        strokes: [],
+      };
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        layers: [newLayer, ...prev.layers],
+        switchGroups: (prev.switchGroups ?? []).map((sg) =>
+          sg.id === switchGroupId
+            ? { ...sg, layers: [...sg.layers, newLayerId] }
+            : sg
+        ),
+      }));
+    },
+    [pushUndoSnapshot]
+  );
+
+  const renameSwitchGroup = useCallback(
+    (switchGroupId: string, name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      pushUndoSnapshot();
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        switchGroups: (prev.switchGroups ?? []).map((sg) =>
+          sg.id === switchGroupId ? { ...sg, name: trimmed } : sg
+        ),
+      }));
+    },
+    [pushUndoSnapshot]
+  );
+
+  const renameSwitchLayer = useCallback(
+    (layerId: string, name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      pushUndoSnapshot();
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        layers: prev.layers.map((l) => (l.id === layerId ? { ...l, name: trimmed } : l)),
+      }));
+    },
+    [pushUndoSnapshot]
+  );
+
+  const reorderSwitchLayer = useCallback(
+    (switchGroupId: string, layerId: string, direction: 'up' | 'down') => {
+      const group = (characterRef.current.switchGroups ?? []).find(
+        (sg) => sg.id === switchGroupId
+      );
+      if (!group) return;
+      const idx = group.layers.indexOf(layerId);
+      if (idx === -1) return;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= group.layers.length) return;
+
+      pushUndoSnapshot();
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        switchGroups: (prev.switchGroups ?? []).map((sg) => {
+          if (sg.id !== switchGroupId) return sg;
+          const next = [...sg.layers];
+          const [moved] = next.splice(idx, 1);
+          next.splice(targetIdx, 0, moved);
+          let nextCurrent = sg.currentIndex;
+          if (sg.currentIndex === idx) nextCurrent = targetIdx;
+          else if (sg.currentIndex === targetIdx) nextCurrent = idx;
+          return { ...sg, layers: next, currentIndex: nextCurrent };
+        }),
+      }));
+    },
+    [pushUndoSnapshot]
+  );
+
+  const deleteSwitchLayer = useCallback(
+    (switchGroupId: string, layerId: string) => {
+      pushUndoSnapshot();
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        switchGroups: (prev.switchGroups ?? []).map((sg) => {
+          if (sg.id !== switchGroupId) return sg;
+          const nextLayers = sg.layers.filter((id) => id !== layerId);
+          return {
+            ...sg,
+            layers: nextLayers,
+            currentIndex: Math.min(sg.currentIndex, Math.max(0, nextLayers.length - 1)),
+          };
+        }),
+      }));
+    },
+    [pushUndoSnapshot]
+  );
+
+  const deleteSwitchGroup = useCallback(
+    (switchGroupId: string) => {
+      pushUndoSnapshot();
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        switchGroups: (prev.switchGroups ?? []).filter((sg) => sg.id !== switchGroupId),
+        switchKeyframes: (prev.switchKeyframes ?? []).filter(
+          (kf) => kf.switchGroupId !== switchGroupId
+        ),
+        boneSwitches: BoneSwitchHelper.unlinkSwitchGroup(
+          prev.boneSwitches ?? {},
+          switchGroupId
+        ),
+      }));
+    },
+    [pushUndoSnapshot]
+  );
+
+  const setSwitchCurrentIndex = useCallback((switchGroupId: string, index: number) => {
+    setCharacter((prev) => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      switchGroups: (prev.switchGroups ?? []).map((sg) => {
+        if (sg.id !== switchGroupId) return sg;
+        const clamped = Math.max(0, Math.min(Math.max(0, sg.layers.length - 1), index));
+        return { ...sg, currentIndex: clamped };
+      }),
+    }));
+  }, []);
+
+  const linkBoneToSwitchGroup = useCallback(
+    (boneId: string, switchGroupId: string | null) => {
+      pushUndoSnapshot();
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        boneSwitches: switchGroupId
+          ? BoneSwitchHelper.linkBone(prev.boneSwitches ?? {}, boneId, switchGroupId)
+          : BoneSwitchHelper.unlinkBone(prev.boneSwitches ?? {}, boneId),
+      }));
+      const boneName = bones.find((b) => b.id === boneId)?.name ?? 'Bone';
+      const sgName = switchGroupId
+        ? switchGroups.find((sg) => sg.id === switchGroupId)?.name
+        : null;
+      showToast(
+        sgName
+          ? `Linked "${boneName}" to Switch Group "${sgName}"`
+          : `Unlinked "${boneName}" from Switch Group`
+      );
+    },
+    [bones, pushUndoSnapshot, showToast, switchGroups]
+  );
+
   const openMohoFile = useCallback(
     async (file: File) => {
       try {
@@ -588,6 +875,7 @@ export function useRigViewModel(): RigViewModel {
         setCharacter(loaded);
         setOpenedFileName(file.name);
         setSelectedBoneId(loaded.bones?.[0]?.id ?? null);
+        setSelectedSwitchGroupId(loaded.switchGroups?.[0]?.id ?? null);
         showToast(`Opened ${file.name} (${loaded.layers.length} layers)`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to open .moho file.');
@@ -606,9 +894,12 @@ export function useRigViewModel(): RigViewModel {
     character,
     bones,
     pointBindings,
+    switchGroups,
+    boneSwitches,
     activeTool,
     selectedBoneId,
     selectedBone,
+    selectedSwitchGroupId,
     activeBoneColor,
     activeBoneStrength,
     zoom,
@@ -620,6 +911,7 @@ export function useRigViewModel(): RigViewModel {
 
     setActiveTool,
     selectBone: setSelectedBoneId,
+    selectSwitchGroup: setSelectedSwitchGroupId,
     setActiveBoneColor,
     setActiveBoneStrength,
     setZoom,
@@ -646,6 +938,17 @@ export function useRigViewModel(): RigViewModel {
     unbindAt,
 
     toggleLayerVisibility,
+
+    convertLayersToSwitchGroup,
+    createMouthVowelSwitchGroup,
+    addSwitchLayer,
+    renameSwitchGroup,
+    renameSwitchLayer,
+    reorderSwitchLayer,
+    deleteSwitchLayer,
+    deleteSwitchGroup,
+    setSwitchCurrentIndex,
+    linkBoneToSwitchGroup,
 
     openMohoFile,
     saveMohoFile,

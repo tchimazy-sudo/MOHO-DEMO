@@ -22,6 +22,7 @@ import {
 } from '../shared-core';
 
 const AUTOSAVE_KEY = 'moho_draw_autosave_v1';
+const STUDIO_SHARED_KEY = 'moho_studio_shared_v1';
 const MAX_HISTORY = 60;
 
 function cloneCharacter(char: Character): Character {
@@ -31,6 +32,10 @@ function cloneCharacter(char: Character): Character {
 function loadInitialCharacter(): Character {
   if (typeof window !== 'undefined') {
     try {
+      const shared = window.localStorage.getItem(STUDIO_SHARED_KEY);
+      if (shared) {
+        return parseMohoFile(shared);
+      }
       const saved = window.localStorage.getItem(AUTOSAVE_KEY);
       if (saved) {
         return parseMohoFile(saved);
@@ -150,8 +155,9 @@ export function useDrawViewModel(): DrawViewModel {
   // Persist autosave to localStorage
   useEffect(() => {
     try {
-      const payload = JSON.stringify({ format: 'moho-draw-v1', version: 1, character });
+      const payload = JSON.stringify({ format: 'moho-draw-v1', version: 2, character });
       window.localStorage.setItem(AUTOSAVE_KEY, payload);
+      window.localStorage.setItem(STUDIO_SHARED_KEY, payload);
     } catch {
       // Ignore storage quota errors
     }

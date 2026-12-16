@@ -8,6 +8,7 @@ export type RigTool =
   | 'SMART_BONE'
   | 'BIND_POINTS'
   | 'UNBIND'
+  | 'SWITCH'
   | 'HAND'
   | 'ZOOM';
 

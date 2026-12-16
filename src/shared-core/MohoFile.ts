@@ -1,5 +1,12 @@
 import { Character, Layer, VectorPoint, VectorStroke, generateId } from './models';
 import { BindPoints, Bone, DEFAULT_BONE_COLOR } from './rigModels';
+import {
+  AudioTrack,
+  BoneKeyframe,
+  BoneSwitch,
+  SwitchGroup,
+  SwitchKeyframe,
+} from './animateModels';
 
 export const MOHO_FILE_FORMAT = 'moho-draw-v1';
 
@@ -7,6 +14,11 @@ export interface MohoFileDocument {
   format: string;
   version: number;
   character: Character;
+  switchGroups?: SwitchGroup[];
+  switchKeyframes?: SwitchKeyframe[];
+  audioTrack?: AudioTrack | null;
+  boneSwitches?: BoneSwitch;
+  boneKeyframes?: BoneKeyframe[];
 }
 
 export function createDefaultCharacter(name = 'Untitled Character'): Character {
@@ -21,6 +33,13 @@ export function createDefaultCharacter(name = 'Untitled Character'): Character {
     updatedAt: now,
     bones: [],
     pointBindings: {},
+    switchGroups: [],
+    switchKeyframes: [],
+    audioTrack: null,
+    boneSwitches: {},
+    boneKeyframes: [],
+    fps: 24,
+    totalFrames: 120,
     layers: [
       {
         id: generateId('layer'),
@@ -41,15 +60,35 @@ export function createDefaultCharacter(name = 'Untitled Character'): Character {
 }
 
 export function serializeMohoFile(character: Character): string {
+  const switchGroups = character.switchGroups ?? [];
+  const switchKeyframes = character.switchKeyframes ?? [];
+  const audioTrack = character.audioTrack ?? null;
+  const boneSwitches = character.boneSwitches ?? {};
+  const boneKeyframes = character.boneKeyframes ?? [];
+
+  const normalizedCharacter: Character = {
+    ...character,
+    bones: character.bones ?? [],
+    pointBindings: character.pointBindings ?? {},
+    switchGroups,
+    switchKeyframes,
+    audioTrack,
+    boneSwitches,
+    boneKeyframes,
+    fps: character.fps ?? 24,
+    totalFrames: character.totalFrames ?? 120,
+    updatedAt: new Date().toISOString(),
+  };
+
   const doc: MohoFileDocument = {
     format: MOHO_FILE_FORMAT,
-    version: 1,
-    character: {
-      ...character,
-      bones: character.bones ?? [],
-      pointBindings: character.pointBindings ?? {},
-      updatedAt: new Date().toISOString(),
-    },
+    version: 2,
+    character: normalizedCharacter,
+    switchGroups,
+    switchKeyframes,
+    audioTrack,
+    boneSwitches,
+    boneKeyframes,
   };
   return JSON.stringify(doc, null, 2);
 }
@@ -154,15 +193,110 @@ function sanitizeBone(raw: unknown, index: number): Bone | null {
   };
 }
 
-function sanitizePointBindings(raw: unknown): BindPoints {
+function sanitizeStringMap(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const result: BindPoints = {};
+  const result: Record<string, string> = {};
   for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof key === 'string' && key && typeof val === 'string' && val) {
       result[key] = val;
     }
   }
   return result;
+}
+
+function sanitizeSwitchGroup(raw: unknown, index: number): SwitchGroup | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const rawLayers = Array.isArray(obj.layers) ? obj.layers : [];
+  const layers = rawLayers.filter((l): l is string => typeof l === 'string' && l.length > 0);
+  const currentIndex = Number.isFinite(Number(obj.currentIndex))
+    ? Math.max(0, Math.min(Math.max(0, layers.length - 1), Math.floor(Number(obj.currentIndex))))
+    : 0;
+
+  return {
+    id: typeof obj.id === 'string' && obj.id ? obj.id : generateId('switch'),
+    name:
+      typeof obj.name === 'string' && obj.name.trim()
+        ? obj.name.trim()
+        : `Switch ${index + 1}`,
+    layers,
+    currentIndex,
+  };
+}
+
+function sanitizeSwitchKeyframe(raw: unknown): SwitchKeyframe | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const frame = Number(obj.frame);
+  const layerIndex = Number(obj.layerIndex);
+  const switchGroupId = obj.switchGroupId;
+  if (
+    !Number.isFinite(frame) ||
+    !Number.isFinite(layerIndex) ||
+    typeof switchGroupId !== 'string' ||
+    !switchGroupId
+  ) {
+    return null;
+  }
+  return {
+    frame: Math.max(0, Math.floor(frame)),
+    switchGroupId,
+    layerIndex: Math.max(0, Math.floor(layerIndex)),
+  };
+}
+
+function sanitizeAudioTrack(raw: unknown): AudioTrack | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.filePath !== 'string' || !obj.filePath) return null;
+  const waveformRaw = Array.isArray(obj.waveformData) ? obj.waveformData : [];
+  const waveformData = waveformRaw
+    .map((n) => Number(n))
+    .filter((n) => Number.isFinite(n))
+    .map((n) => Math.max(0, Math.min(1, n)));
+
+  return {
+    filePath: obj.filePath,
+    startFrame: Number.isFinite(Number(obj.startFrame))
+      ? Math.max(0, Math.floor(Number(obj.startFrame)))
+      : 0,
+    durationFrames: Number.isFinite(Number(obj.durationFrames))
+      ? Math.max(1, Math.floor(Number(obj.durationFrames)))
+      : 48,
+    waveformData,
+    volume:
+      typeof obj.volume === 'number' && Number.isFinite(obj.volume)
+        ? Math.max(0, Math.min(1, obj.volume))
+        : 1,
+    muted: Boolean(obj.muted),
+    audioDataUrl: typeof obj.audioDataUrl === 'string' ? obj.audioDataUrl : undefined,
+  };
+}
+
+function sanitizeBoneKeyframe(raw: unknown): BoneKeyframe | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const frame = Number(obj.frame);
+  const x = Number(obj.x);
+  const y = Number(obj.y);
+  const angle = Number(obj.angle);
+  if (
+    typeof obj.boneId !== 'string' ||
+    !obj.boneId ||
+    !Number.isFinite(frame) ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(angle)
+  ) {
+    return null;
+  }
+  return {
+    frame: Math.max(0, Math.floor(frame)),
+    boneId: obj.boneId,
+    x,
+    y,
+    angle,
+  };
 }
 
 export function parseMohoFile(jsonText: string): Character {
@@ -203,7 +337,40 @@ export function parseMohoFile(jsonText: string): Character {
     .map((b, idx) => sanitizeBone(b, idx))
     .filter((b): b is Bone => b !== null);
 
-  const pointBindings = sanitizePointBindings(candidate.pointBindings);
+  const pointBindings: BindPoints = sanitizeStringMap(candidate.pointBindings);
+
+  const rawSwitchGroups = Array.isArray(candidate.switchGroups)
+    ? candidate.switchGroups
+    : Array.isArray(root.switchGroups)
+      ? root.switchGroups
+      : [];
+  const switchGroups = rawSwitchGroups
+    .map((sg, idx) => sanitizeSwitchGroup(sg, idx))
+    .filter((sg): sg is SwitchGroup => sg !== null);
+
+  const rawSwitchKeyframes = Array.isArray(candidate.switchKeyframes)
+    ? candidate.switchKeyframes
+    : Array.isArray(root.switchKeyframes)
+      ? root.switchKeyframes
+      : [];
+  const switchKeyframes = rawSwitchKeyframes
+    .map(sanitizeSwitchKeyframe)
+    .filter((kf): kf is SwitchKeyframe => kf !== null);
+
+  const audioTrack = sanitizeAudioTrack(candidate.audioTrack ?? root.audioTrack);
+
+  const boneSwitches: BoneSwitch = sanitizeStringMap(
+    candidate.boneSwitches ?? root.boneSwitches
+  );
+
+  const rawBoneKeyframes = Array.isArray(candidate.boneKeyframes)
+    ? candidate.boneKeyframes
+    : Array.isArray(root.boneKeyframes)
+      ? root.boneKeyframes
+      : [];
+  const boneKeyframes = rawBoneKeyframes
+    .map(sanitizeBoneKeyframe)
+    .filter((kf): kf is BoneKeyframe => kf !== null);
 
   const now = new Date().toISOString();
   return {
@@ -227,6 +394,19 @@ export function parseMohoFile(jsonText: string): Character {
     layers,
     bones,
     pointBindings,
+    switchGroups,
+    switchKeyframes,
+    audioTrack,
+    boneSwitches,
+    boneKeyframes,
+    fps:
+      typeof candidate.fps === 'number' && candidate.fps >= 6 && candidate.fps <= 60
+        ? Math.round(candidate.fps)
+        : 24,
+    totalFrames:
+      typeof candidate.totalFrames === 'number' && candidate.totalFrames >= 12
+        ? Math.round(candidate.totalFrames)
+        : 120,
     createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : now,
     updatedAt: now,
   };

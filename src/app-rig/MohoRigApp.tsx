@@ -1,19 +1,28 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { BonesPanel } from './BonesPanel';
 import { LayersPanelReadOnly } from './LayersPanelReadOnly';
 import { RigOptionsBar } from './RigOptionsBar';
 import { RigToolRail } from './RigToolRail';
 import { StageCanvas } from './StageCanvas';
+import { SwitchPanel } from './SwitchPanel';
 import { TopBar } from './TopBar';
 import { useRigViewModel } from './useRigViewModel';
 
 export const MohoRigApp: React.FC = () => {
   const viewModel = useRigViewModel();
   const [panelOpen, setPanelOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'BONES' | 'SWITCH'>('BONES');
+
+  // Auto-switch right tab when user picks the SWITCH tool
+  useEffect(() => {
+    if (viewModel.activeTool === 'SWITCH') {
+      setActiveTab('SWITCH');
+    }
+  }, [viewModel.activeTool]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#141619] text-[#F1F3F5] overflow-hidden">
+    <div className="h-full w-full flex flex-col bg-[#141619] text-[#F1F3F5] overflow-hidden">
       <TopBar
         viewModel={viewModel}
         panelOpen={panelOpen}
@@ -32,18 +41,65 @@ export const MohoRigApp: React.FC = () => {
           <StageCanvas viewModel={viewModel} />
         </main>
 
-        {/* Desktop docked Bones + Read-Only Layers sidebar */}
-        <aside className="hidden lg:flex w-72 h-full bg-[#1C1F24] border-l border-[#2A2E36] flex-col shrink-0">
-          <BonesPanel viewModel={viewModel} />
+        {/* Desktop docked Bones/Switch + Read-Only Layers sidebar */}
+        <aside className="hidden lg:flex w-76 h-full bg-[#1C1F24] border-l border-[#2A2E36] flex-col shrink-0">
+          <div className="h-10 px-2 border-b border-[#2A2E36] flex items-center gap-1 shrink-0 bg-[#181B20]">
+            <button
+              type="button"
+              onClick={() => setActiveTab('BONES')}
+              className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                activeTab === 'BONES'
+                  ? 'bg-[#252B36] text-white'
+                  : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              Bones ({viewModel.bones.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('SWITCH')}
+              className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                activeTab === 'SWITCH'
+                  ? 'bg-[#252B36] text-white'
+                  : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              Switch ({viewModel.switchGroups.length})
+            </button>
+          </div>
+          {activeTab === 'BONES' ? (
+            <BonesPanel viewModel={viewModel} />
+          ) : (
+            <SwitchPanel viewModel={viewModel} />
+          )}
           <LayersPanelReadOnly viewModel={viewModel} />
         </aside>
 
         {/* Tablet/Mobile slide-over sidebar */}
         {panelOpen && (
           <div className="lg:hidden absolute inset-0 z-40 flex justify-end bg-black/50">
-            <aside className="w-72 h-full bg-[#1C1F24] border-l border-[#2A2E36] flex flex-col shrink-0">
-              <div className="h-10 px-4 border-b border-[#2A2E36] flex items-center justify-between shrink-0">
-                <span className="text-xs font-semibold text-[#F1F3F5]">Rigging Panels</span>
+            <aside className="w-76 h-full bg-[#1C1F24] border-l border-[#2A2E36] flex flex-col shrink-0">
+              <div className="h-10 px-3 border-b border-[#2A2E36] flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('BONES')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded ${
+                      activeTab === 'BONES' ? 'bg-[#252B36] text-white' : 'text-[#9CA3AF]'
+                    }`}
+                  >
+                    Bones
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('SWITCH')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded ${
+                      activeTab === 'SWITCH' ? 'bg-[#252B36] text-white' : 'text-[#9CA3AF]'
+                    }`}
+                  >
+                    Switch
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => setPanelOpen(false)}
@@ -53,7 +109,11 @@ export const MohoRigApp: React.FC = () => {
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <BonesPanel viewModel={viewModel} />
+              {activeTab === 'BONES' ? (
+                <BonesPanel viewModel={viewModel} />
+              ) : (
+                <SwitchPanel viewModel={viewModel} />
+              )}
               <LayersPanelReadOnly viewModel={viewModel} />
             </aside>
           </div>

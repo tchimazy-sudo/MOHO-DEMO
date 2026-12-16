@@ -26,6 +26,7 @@ const RIG_TOOL_HINTS: Record<string, string> = {
   SMART_BONE: 'Tap a bone to configure Smart Bone rotation limits',
   BIND_POINTS: 'Tap vector points to bind them to the selected bone',
   UNBIND: 'Tap bound points (or a bone) to remove point bindings',
+  SWITCH: 'Convert layers into a Switch Group and link a controlling bone',
   HAND: 'Drag with one finger or pointer to pan the canvas',
   ZOOM: 'Tap or drag to zoom, or pinch with two fingers',
 };
@@ -216,7 +217,7 @@ export const RigOptionsBar: React.FC<RigOptionsBarProps> = ({ viewModel }) => {
           </>
         )}
 
-        {/* Selected Bone Summary & Delete */}
+        {/* Selected Bone Summary, Bone Switch Link & Delete */}
         {selectedBone && (
           <>
             <div className="h-5 w-px bg-[#2A2E36]" />
@@ -228,6 +229,27 @@ export const RigOptionsBar: React.FC<RigOptionsBarProps> = ({ viewModel }) => {
                   · {boundCount} {boundCount === 1 ? 'pt' : 'pts'}
                 </span>
               </span>
+
+              <select
+                value={viewModel.boneSwitches[selectedBone.id] ?? ''}
+                onChange={(e) =>
+                  viewModel.linkBoneToSwitchGroup(
+                    selectedBone.id,
+                    e.target.value || null
+                  )
+                }
+                aria-label="Link bone to Switch Group"
+                title="Bone Switch: link bone to control a Switch Group"
+                className="bg-[#141619] border border-[#323741] rounded-md px-2 py-1 text-xs text-[#E5E7EB] outline-none focus:border-[#3B82F6] max-w-[160px]"
+              >
+                <option value="">No Switch Link</option>
+                {viewModel.switchGroups.map((sg) => (
+                  <option key={sg.id} value={sg.id}>
+                    Switch: {sg.name}
+                  </option>
+                ))}
+              </select>
+
               <button
                 type="button"
                 onClick={() => viewModel.deleteBone(selectedBone.id)}

@@ -4,6 +4,7 @@ import {
   Gauge,
   GitBranch,
   Hand,
+  Layers,
   Link2,
   MousePointer2,
   Search,
@@ -31,6 +32,7 @@ const RIG_TOOL_ITEMS: Array<{
   { id: 'SMART_BONE', label: 'Smart Bone', shortLabel: 'Smart', shortcut: 'M', icon: Sliders },
   { id: 'BIND_POINTS', label: 'Bind Points', shortLabel: 'Bind', shortcut: 'I', icon: Link2 },
   { id: 'UNBIND', label: 'Unbind Points', shortLabel: 'Unbind', shortcut: 'U', icon: Unlink2 },
+  { id: 'SWITCH', label: 'Switch Group', shortLabel: 'Switch', shortcut: 'W', icon: Layers },
   { id: 'HAND', label: 'Hand / Pan', shortLabel: 'Hand', shortcut: 'H', icon: Hand },
   { id: 'ZOOM', label: 'Zoom', shortLabel: 'Zoom', shortcut: 'Z', icon: Search },
 ];

@@ -5,6 +5,7 @@ import {
   BoneHierarchy,
   Character,
   StagePoint,
+  SwitchGroupHelper,
   VectorPoint,
   distanceBetween,
   getBonePolygonPoints,
@@ -143,6 +144,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
           m: 'SMART_BONE',
           i: 'BIND_POINTS',
           u: 'UNBIND',
+          w: 'SWITCH',
           h: 'HAND',
           z: 'ZOOM',
         };
@@ -337,10 +339,16 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     ctx.lineWidth = 1.5 / zoom;
     ctx.strokeRect(0, 0, character.width, character.height);
 
-    // 1. Render Character Drawing Layers (read-only from DRAW)
+    // 1. Render Character Drawing Layers (respecting Switch Group active layer)
+    const { controlledLayerIds, activeLayerIds } =
+      SwitchGroupHelper.getSwitchVisibility(viewModel.switchGroups);
+
     for (let lIdx = character.layers.length - 1; lIdx >= 0; lIdx--) {
       const layer = character.layers[lIdx];
       if (!layer.visible) continue;
+      if (controlledLayerIds.has(layer.id) && !activeLayerIds.has(layer.id)) {
+        continue;
+      }
 
       ctx.save();
       ctx.globalAlpha = layer.opacity;
