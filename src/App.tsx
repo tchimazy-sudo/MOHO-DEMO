@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { MohoDrawApp } from './app-draw';
+import { MohoRigApp } from './app-rig';
 
 export default function App() {
-  return <MohoDrawApp />;
+  return <MohoRigApp />;
 }

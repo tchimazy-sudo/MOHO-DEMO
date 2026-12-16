@@ -1,4 +1,5 @@
 import { Character, Layer, VectorPoint, VectorStroke, generateId } from './models';
+import { BindPoints, Bone, DEFAULT_BONE_COLOR } from './rigModels';
 
 export const MOHO_FILE_FORMAT = 'moho-draw-v1';
 
@@ -18,6 +19,8 @@ export function createDefaultCharacter(name = 'Untitled Character'): Character {
     backgroundColor: '#FFFFFF',
     createdAt: now,
     updatedAt: now,
+    bones: [],
+    pointBindings: {},
     layers: [
       {
         id: generateId('layer'),
@@ -43,6 +46,8 @@ export function serializeMohoFile(character: Character): string {
     version: 1,
     character: {
       ...character,
+      bones: character.bones ?? [],
+      pointBindings: character.pointBindings ?? {},
       updatedAt: new Date().toISOString(),
     },
   };
@@ -108,6 +113,58 @@ function sanitizeLayer(raw: unknown, index: number): Layer | null {
   };
 }
 
+function sanitizeBone(raw: unknown, index: number): Bone | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const x = Number(obj.x);
+  const y = Number(obj.y);
+  const length = Number(obj.length);
+  const angle = Number(obj.angle);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+
+  let smartBone: Bone['smartBone'] = undefined;
+  if (obj.smartBone && typeof obj.smartBone === 'object') {
+    const sb = obj.smartBone as Record<string, unknown>;
+    smartBone = {
+      enabled: Boolean(sb.enabled),
+      actionName: typeof sb.actionName === 'string' ? sb.actionName : 'Smart Action',
+      minAngleDeg: Number.isFinite(Number(sb.minAngleDeg)) ? Number(sb.minAngleDeg) : -45,
+      maxAngleDeg: Number.isFinite(Number(sb.maxAngleDeg)) ? Number(sb.maxAngleDeg) : 45,
+    };
+  }
+
+  return {
+    id: typeof obj.id === 'string' && obj.id ? obj.id : generateId('bone'),
+    name:
+      typeof obj.name === 'string' && obj.name.trim()
+        ? obj.name.trim()
+        : `Bone ${index + 1}`,
+    parentId: typeof obj.parentId === 'string' && obj.parentId ? obj.parentId : null,
+    x,
+    y,
+    length: Number.isFinite(length) && length > 4 ? length : 60,
+    angle: Number.isFinite(angle) ? angle : -Math.PI / 2,
+    strength:
+      typeof obj.strength === 'number' && Number.isFinite(obj.strength)
+        ? Math.max(10, Math.min(300, obj.strength))
+        : 80,
+    color:
+      typeof obj.color === 'string' && obj.color ? obj.color : DEFAULT_BONE_COLOR,
+    smartBone,
+  };
+}
+
+function sanitizePointBindings(raw: unknown): BindPoints {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: BindPoints = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof key === 'string' && key && typeof val === 'string' && val) {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
 export function parseMohoFile(jsonText: string): Character {
   let parsed: unknown;
   try {
@@ -141,6 +198,13 @@ export function parseMohoFile(jsonText: string): Character {
     });
   }
 
+  const rawBones = Array.isArray(candidate.bones) ? candidate.bones : [];
+  const bones = rawBones
+    .map((b, idx) => sanitizeBone(b, idx))
+    .filter((b): b is Bone => b !== null);
+
+  const pointBindings = sanitizePointBindings(candidate.pointBindings);
+
   const now = new Date().toISOString();
   return {
     id: typeof candidate.id === 'string' && candidate.id ? candidate.id : generateId('char'),
@@ -161,16 +225,19 @@ export function parseMohoFile(jsonText: string): Character {
         ? candidate.backgroundColor
         : '#FFFFFF',
     layers,
+    bones,
+    pointBindings,
     createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : now,
     updatedAt: now,
   };
 }
 
 export function downloadMohoFile(character: Character, filename?: string): void {
-  const safeBase = (filename || character.name || 'character')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '') || 'character';
+  const safeBase =
+    (filename || character.name || 'character')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'character';
   const finalName = safeBase.endsWith('.moho') ? safeBase : `${safeBase}.moho`;
   const json = serializeMohoFile(character);
   const blob = new Blob([json], { type: 'application/json' });

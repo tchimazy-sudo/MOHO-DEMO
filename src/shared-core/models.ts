@@ -1,3 +1,5 @@
+import type { BindPoints, Bone } from './rigModels';
+
 export type DrawTool =
   | 'PEN'
   | 'ERASER'
@@ -42,6 +44,8 @@ export interface Character {
   height: number;
   backgroundColor: string;
   layers: Layer[];
+  bones?: Bone[];
+  pointBindings?: BindPoints;
   createdAt: string;
   updatedAt: string;
 }
