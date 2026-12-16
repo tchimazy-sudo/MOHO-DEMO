@@ -1,0 +1,6 @@
+{
+  "name": "Moho Draw",
+  "description": "2D vector character drawing studio with layers, vector point editing, shapes, and .moho JSON file support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
