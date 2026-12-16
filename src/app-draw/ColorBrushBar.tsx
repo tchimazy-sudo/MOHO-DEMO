@@ -56,7 +56,7 @@ export const ColorBrushBar: React.FC<ColorBrushBarProps> = ({ viewModel }) => {
             className="min-h-[36px] px-2.5 flex items-center gap-2 rounded-md bg-[#252930] hover:bg-[#2F343E] border border-[#323741] transition-colors shrink-0"
           >
             <span
-              className="w-4 h-4 rounded border border-white/25 shrink-0"
+              className="w-4 h-4 rounded-full border-2 border-white/80 shrink-0 shadow-sm"
               style={{ backgroundColor: viewModel.activeColor }}
             />
             <span className="font-mono-tabular text-xs text-[#E5E7EB] uppercase">
@@ -103,7 +103,7 @@ export const ColorBrushBar: React.FC<ColorBrushBarProps> = ({ viewModel }) => {
                       viewModel.setActiveColor(hex);
                       setPickerOpen(false);
                     }}
-                    className={`h-8 rounded-md border ${
+                    className={`h-8 rounded-md border transition-transform hover:scale-105 ${
                       viewModel.activeColor.toLowerCase() === hex.toLowerCase()
                         ? 'border-[#3B82F6] ring-2 ring-[#3B82F6]/40'
                         : 'border-white/15'

@@ -1,6 +1,7 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   FolderOpen,
+  HelpCircle,
   Layers,
   Maximize2,
   Redo2,
@@ -10,6 +11,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { RigViewModel } from './useRigViewModel';
+import { TutorialModal } from '../components/TutorialModal';
 
 interface TopBarProps {
   viewModel: RigViewModel;
@@ -23,6 +25,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onTogglePanel,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -133,6 +136,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
         <button
           type="button"
+          onClick={() => setTutorialOpen(true)}
+          title="Interactive Tutorial"
+          className="min-h-[36px] px-2.5 flex items-center gap-1.5 rounded-md text-xs font-medium text-[#60A5FA] bg-[#252930] hover:bg-[#2F343E] border border-[#323741] transition-colors whitespace-nowrap shrink-0"
+        >
+          <HelpCircle className="w-4 h-4" />
+          <span className="hidden sm:inline">Tutorial</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onTogglePanel}
           aria-label="Toggle Bones and Layers Panel"
           title="Toggle Bones & Layers"
@@ -145,6 +158,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Layers className="w-4 h-4" />
         </button>
       </div>
+
+      <TutorialModal isOpen={tutorialOpen} onClose={() => setTutorialOpen(false)} />
     </header>
   );
 };

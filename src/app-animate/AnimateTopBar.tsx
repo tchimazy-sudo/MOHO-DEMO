@@ -1,6 +1,7 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   FolderOpen,
+  HelpCircle,
   Maximize2,
   Redo2,
   Save,
@@ -9,6 +10,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { AnimateViewModel } from './useAnimateViewModel';
+import { TutorialModal } from '../components/TutorialModal';
 
 interface AnimateTopBarProps {
   viewModel: AnimateViewModel;
@@ -16,6 +18,7 @@ interface AnimateTopBarProps {
 
 export const AnimateTopBar: React.FC<AnimateTopBarProps> = ({ viewModel }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -110,6 +113,16 @@ export const AnimateTopBar: React.FC<AnimateTopBarProps> = ({ viewModel }) => {
         </button>
         <button
           type="button"
+          onClick={() => setTutorialOpen(true)}
+          title="Interactive Tutorial"
+          className="min-h-[36px] px-2.5 flex items-center gap-1.5 rounded-md text-xs font-medium text-[#60A5FA] bg-[#252930] hover:bg-[#2F343E] border border-[#323741] transition-colors whitespace-nowrap shrink-0"
+        >
+          <HelpCircle className="w-4 h-4" />
+          <span className="hidden sm:inline">Tutorial</span>
+        </button>
+
+        <button
+          type="button"
           onClick={viewModel.saveMohoFile}
           className="min-h-[36px] px-3.5 flex items-center gap-1.5 rounded-md text-xs font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] transition-colors whitespace-nowrap shrink-0"
         >
@@ -117,6 +130,8 @@ export const AnimateTopBar: React.FC<AnimateTopBarProps> = ({ viewModel }) => {
           <span>Save .moho</span>
         </button>
       </div>
+
+      <TutorialModal isOpen={tutorialOpen} onClose={() => setTutorialOpen(false)} />
     </header>
   );
 };
