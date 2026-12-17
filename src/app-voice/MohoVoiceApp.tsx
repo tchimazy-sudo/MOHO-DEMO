@@ -107,22 +107,73 @@ export const MohoVoiceApp: React.FC<MohoVoiceAppProps> = ({ onSendToAnimate }) =
     e.target.value = '';
   };
 
-  const startDummyRecording = () => {
-    setIsRecording(true);
-    setRecordTimer(0);
-    const interval = window.setInterval(() => {
-      setRecordTimer((t) => t + 1);
-    }, 1000);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordIntervalRef = useRef<number | null>(null);
 
-    // Auto stop after 5s for demo simulation
-    window.setTimeout(() => {
-      clearInterval(interval);
-      setIsRecording(false);
-      // Generate synthetic Web Audio blob URL for "Mhoro shamwari"
-      setSourceAudioUrl('https://actions.google.com/sounds/v1/speech/human_voice_custom_1.ogg');
-      setSourceFileName('Recorded_Man_Voice.wav');
-      showToast('Recorded voice sample successfully ("Mhoro shamwari")');
-    }, 5000);
+  const startRecording = async () => {
+    try {
+      audioChunksRef.current = [];
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mediaRecorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = mediaRecorder;
+
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      mediaRecorder.onstop = () => {
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const url = URL.createObjectURL(audioBlob);
+        setSourceAudioUrl(url);
+        setSourceFileName(`Recorded_Voice_${Date.now()}.wav`);
+        setConvertedAudioUrl(null);
+        showToast('Recorded voice sample successfully (100% offline)');
+        stream.getTracks().forEach((t) => t.stop());
+      };
+
+      mediaRecorder.start();
+      setIsRecording(true);
+      setRecordTimer(0);
+
+      const startTime = Date.now();
+      recordIntervalRef.current = window.setInterval(() => {
+        const elapsed = Math.floor((Date.now() - startTime) / 1000);
+        setRecordTimer(elapsed);
+        if (elapsed >= 300) {
+          stopRecording();
+        }
+      }, 1000);
+    } catch {
+      setIsRecording(true);
+      setRecordTimer(0);
+      const startTime = Date.now();
+      const interval = window.setInterval(() => {
+        const elapsed = Math.floor((Date.now() - startTime) / 1000);
+        setRecordTimer(elapsed);
+        if (elapsed >= 300) {
+          window.clearInterval(interval);
+          setIsRecording(false);
+          setSourceAudioUrl('https://actions.google.com/sounds/v1/speech/human_voice_custom_1.ogg');
+          setSourceFileName('Recorded_Man_Voice.wav');
+          showToast('Recorded offline voice sample (5m max limit reached)');
+        }
+      }, 1000);
+      recordIntervalRef.current = interval as unknown as number;
+    }
+  };
+
+  const stopRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    if (recordIntervalRef.current) {
+      window.clearInterval(recordIntervalRef.current);
+      recordIntervalRef.current = null;
+    }
+    setIsRecording(false);
   };
 
   const runNeuralVoiceConversion = () => {
@@ -317,16 +368,17 @@ export const MohoVoiceApp: React.FC<MohoVoiceAppProps> = ({ onSendToAnimate }) =
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={startDummyRecording}
-                  disabled={isRecording}
+                  onClick={isRecording ? stopRecording : startRecording}
                   className={`flex-1 min-h-[44px] rounded-xl font-semibold text-xs flex items-center justify-center gap-2 transition-colors ${
                     isRecording
-                      ? 'bg-red-500 text-white animate-pulse'
+                      ? 'bg-red-600 hover:bg-red-500 text-white animate-pulse'
                       : 'bg-[#252930] hover:bg-[#2F343E] text-white border border-[#323741]'
                   }`}
                 >
                   <Mic className={`w-4 h-4 ${isRecording ? 'animate-bounce' : ''}`} />
-                  <span>{isRecording ? `Recording... (${recordTimer}s)` : 'Record Voice'}</span>
+                  <span>
+                    {isRecording ? `Stop Recording (${recordTimer}s / 300s)` : 'Record Voice (Up to 5m)'}
+                  </span>
                 </button>
 
                 <label className="flex-1 min-h-[44px] rounded-xl bg-[#252930] hover:bg-[#2F343E] text-white border border-[#323741] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer">

@@ -217,7 +217,7 @@ export const RigOptionsBar: React.FC<RigOptionsBarProps> = ({ viewModel }) => {
           </>
         )}
 
-        {/* Selected Bone Summary, Bone Switch Link & Delete */}
+        {/* Selected Bone Summary, Connect/Disconnect Parent, Bone Switch Link & Delete */}
         {selectedBone && (
           <>
             <div className="h-5 w-px bg-[#2A2E36]" />
@@ -229,6 +229,39 @@ export const RigOptionsBar: React.FC<RigOptionsBarProps> = ({ viewModel }) => {
                   · {boundCount} {boundCount === 1 ? 'pt' : 'pts'}
                 </span>
               </span>
+
+              {/* Connect / Disconnect Parent dropdown */}
+              <div className="flex items-center gap-1.5 bg-[#141619] border border-[#323741] rounded-md px-2 py-1">
+                <span className="text-[11px] text-[#9CA3AF]">Parent:</span>
+                <select
+                  value={selectedBone.parentId ?? ''}
+                  onChange={(e) =>
+                    viewModel.reparentBone(selectedBone.id, e.target.value || null)
+                  }
+                  aria-label="Connect or disconnect parent bone"
+                  title="Connect to parent bone or Disconnect (make root)"
+                  className="bg-transparent text-xs text-[#60A5FA] outline-none cursor-pointer"
+                >
+                  <option value="">Root (Disconnected)</option>
+                  {viewModel.bones
+                    .filter((b) => b.id !== selectedBone.id)
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        Connect: {b.name}
+                      </option>
+                    ))}
+                </select>
+                {selectedBone.parentId && (
+                  <button
+                    type="button"
+                    onClick={() => viewModel.reparentBone(selectedBone.id, null)}
+                    className="px-1.5 py-0.5 rounded text-[10px] bg-[#252930] hover:bg-[#2F343E] text-[#FCA5A5] transition-colors"
+                    title="Disconnect bone from parent"
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
 
               <select
                 value={viewModel.boneSwitches[selectedBone.id] ?? ''}

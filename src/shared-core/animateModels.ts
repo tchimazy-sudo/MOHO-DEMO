@@ -159,14 +159,14 @@ export function evaluateBonesAtFrame(
   boneKeyframes: BoneKeyframe[],
   frame: number
 ): Bone[] {
-  if (boneKeyframes.length === 0) return restBones;
+  if (restBones.length === 0) return restBones;
 
-  return restBones.map((rest) => {
+  const basePosedBones = restBones.map((rest) => {
     const kfs = boneKeyframes
       .filter((k) => k.boneId === rest.id)
       .sort((a, b) => a.frame - b.frame);
 
-    if (kfs.length === 0) return rest;
+    if (kfs.length === 0) return { ...rest };
 
     let prev: BoneKeyframe | null = null;
     let next: BoneKeyframe | null = null;
@@ -196,8 +196,72 @@ export function evaluateBonesAtFrame(
       };
     }
 
-    return rest;
+    return { ...rest };
   });
+
+  const boneMap = new Map(basePosedBones.map((b) => [b.id, b]));
+  const restMap = new Map(restBones.map((b) => [b.id, b]));
+  const finalMap = new Map<string, Bone>();
+
+  const processBone = (boneId: string, parentPosedTip?: StagePoint, parentAngleDelta = 0) => {
+    const bone = boneMap.get(boneId);
+    const rest = restMap.get(boneId);
+    if (!bone || !rest) return;
+
+    let posedX = bone.x;
+    let posedY = bone.y;
+    let posedAngle = bone.angle;
+
+    if (parentPosedTip && rest.parentId) {
+      const restParent = restMap.get(rest.parentId);
+      if (restParent) {
+        const restParentTip = getBoneTip(restParent);
+        const offsetX = rest.x - restParentTip.x;
+        const offsetY = rest.y - restParentTip.y;
+
+        const cos = Math.cos(parentAngleDelta);
+        const sin = Math.sin(parentAngleDelta);
+
+        posedX = parentPosedTip.x + (offsetX * cos - offsetY * sin);
+        posedY = parentPosedTip.y + (offsetX * sin + offsetY * cos);
+        posedAngle = rest.angle + (bone.angle - rest.angle) + parentAngleDelta;
+      } else {
+        posedX = parentPosedTip.x;
+        posedY = parentPosedTip.y;
+        posedAngle = bone.angle + parentAngleDelta;
+      }
+    }
+
+    const finalBone: Bone = {
+      ...bone,
+      x: posedX,
+      y: posedY,
+      angle: posedAngle,
+    };
+
+    finalMap.set(boneId, finalBone);
+
+    const tip = getBoneTip(finalBone);
+    const angleDelta = posedAngle - rest.angle;
+
+    const children = restBones.filter((b) => b.parentId === boneId);
+    for (const child of children) {
+      processBone(child.id, tip, angleDelta);
+    }
+  };
+
+  const roots = restBones.filter((b) => !b.parentId || !restMap.has(b.parentId));
+  for (const root of roots) {
+    processBone(root.id);
+  }
+
+  for (const b of basePosedBones) {
+    if (!finalMap.has(b.id)) {
+      finalMap.set(b.id, b);
+    }
+  }
+
+  return restBones.map((rest) => finalMap.get(rest.id) ?? rest);
 }
 
 /**

@@ -8,6 +8,26 @@ import { useAnimateViewModel } from './useAnimateViewModel';
 export const MohoAnimateApp: React.FC = () => {
   const viewModel = useAnimateViewModel();
 
+  React.useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const isCtrl = e.ctrlKey || e.metaKey;
+      if (isCtrl && e.key.toLowerCase() === 'z') {
+        if (e.shiftKey) {
+          e.preventDefault();
+          viewModel.redo();
+        } else {
+          e.preventDefault();
+          viewModel.undo();
+        }
+      } else if (isCtrl && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        viewModel.redo();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [viewModel]);
+
   return (
     <div className="h-full w-full flex flex-col bg-[#141619] text-[#F1F3F5] overflow-hidden">
       <AnimateTopBar viewModel={viewModel} />

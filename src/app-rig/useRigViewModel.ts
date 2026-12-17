@@ -272,21 +272,33 @@ export function useRigViewModel(): RigViewModel {
       pushUndoSnapshot();
       const currentBones = characterRef.current.bones ?? [];
       const newId = generateId('bone');
-      const parentId =
+
+      let parentId =
         selectedBoneIdRef.current &&
         currentBones.some((b) => b.id === selectedBoneIdRef.current)
           ? selectedBoneIdRef.current
           : null;
+      let effectiveStart = { x: start.x, y: start.y };
 
-      const dragLen = distanceBetween(start, end);
+      const tipThreshold = 28;
+      for (const bone of currentBones) {
+        const tip = getBoneTip(bone);
+        if (distanceBetween(start, tip) <= tipThreshold) {
+          effectiveStart = { x: tip.x, y: tip.y };
+          parentId = bone.id;
+          break;
+        }
+      }
+
+      const dragLen = distanceBetween(effectiveStart, end);
       const effectiveEnd: StagePoint =
-        dragLen < 10 ? { x: start.x, y: start.y - 70 } : end;
+        dragLen < 10 ? { x: effectiveStart.x, y: effectiveStart.y - 70 } : end;
 
       const boneName = `Bone ${currentBones.length + 1}`;
       const newBone = createBoneFromEndpoints(
         newId,
         boneName,
-        start,
+        effectiveStart,
         effectiveEnd,
         parentId,
         activeBoneColor,
@@ -327,28 +339,125 @@ export function useRigViewModel(): RigViewModel {
     return null;
   }, []);
 
+  const getAllDescendantIds = (bones: Bone[], rootId: string): string[] => {
+    const children = bones.filter((b) => b.parentId === rootId);
+    let ids = children.map((c) => c.id);
+    for (const child of children) {
+      ids = [...ids, ...getAllDescendantIds(bones, child.id)];
+    }
+    return ids;
+  };
+
   const moveBoneBy = useCallback((boneId: string, dx: number, dy: number) => {
-    setCharacter((prev) => ({
-      ...prev,
-      updatedAt: new Date().toISOString(),
-      bones: (prev.bones ?? []).map((b) =>
-        b.id === boneId ? { ...b, x: b.x + dx, y: b.y + dy } : b
-      ),
-    }));
+    setCharacter((prev) => {
+      const bones = prev.bones ?? [];
+      const descendantIds = new Set(getAllDescendantIds(bones, boneId));
+      descendantIds.add(boneId);
+
+      const boundPtIds = new Set<string>();
+      for (const [ptId, bId] of Object.entries(prev.pointBindings ?? {})) {
+        if (descendantIds.has(bId)) boundPtIds.add(ptId);
+      }
+
+      const nextBones = bones.map((b) =>
+        descendantIds.has(b.id) ? { ...b, x: b.x + dx, y: b.y + dy } : b
+      );
+
+      const nextLayers = (prev.layers ?? []).map((layer) => ({
+        ...layer,
+        strokes: layer.strokes.map((stroke) => ({
+          ...stroke,
+          points: stroke.points.map((pt) =>
+            boundPtIds.has(pt.id) ? { ...pt, x: pt.x + dx, y: pt.y + dy } : pt
+          ),
+        })),
+      }));
+
+      return {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        bones: nextBones,
+        layers: nextLayers,
+      };
+    });
   }, []);
 
   const rotateBoneTipTo = useCallback((boneId: string, tipStagePt: StagePoint) => {
-    setCharacter((prev) => ({
-      ...prev,
-      updatedAt: new Date().toISOString(),
-      bones: (prev.bones ?? []).map((b) => {
-        if (b.id !== boneId) return b;
-        const dx = tipStagePt.x - b.x;
-        const dy = tipStagePt.y - b.y;
-        if (Math.hypot(dx, dy) < 2) return b;
-        return { ...b, angle: Math.atan2(dy, dx) };
-      }),
-    }));
+    setCharacter((prev) => {
+      const bones = prev.bones ?? [];
+      const target = bones.find((b) => b.id === boneId);
+      if (!target) return prev;
+
+      const newDx = tipStagePt.x - target.x;
+      const newDy = tipStagePt.y - target.y;
+      if (Math.hypot(newDx, newDy) < 2) return prev;
+
+      const nextAngle = Math.atan2(newDy, newDx);
+      const dAngle = nextAngle - target.angle;
+      if (Math.abs(dAngle) < 0.0001) return prev;
+
+      const intermediateMap = new Map<string, Bone>();
+      const rootBone: Bone = { ...target, angle: nextAngle };
+      intermediateMap.set(target.id, rootBone);
+
+      const updateChildren = (parentId: string, pTip: StagePoint, delta: number) => {
+        const kids = bones.filter((ch) => ch.parentId === parentId);
+        for (const kid of kids) {
+          const updatedKid: Bone = {
+            ...kid,
+            x: pTip.x,
+            y: pTip.y,
+            angle: kid.angle + delta,
+          };
+          intermediateMap.set(kid.id, updatedKid);
+          updateChildren(kid.id, getBoneTip(updatedKid), delta);
+        }
+      };
+      updateChildren(target.id, getBoneTip(rootBone), dAngle);
+
+      const nextBones = bones.map((b) => intermediateMap.get(b.id) ?? b);
+
+      const descendantIds = new Set(getAllDescendantIds(bones, boneId));
+      descendantIds.add(boneId);
+
+      const boundPtMap = new Map<string, { x: number; y: number }>();
+      for (const [ptId, bId] of Object.entries(prev.pointBindings ?? {})) {
+        if (descendantIds.has(bId)) {
+          const b = intermediateMap.get(bId);
+          if (b) boundPtMap.set(ptId, { x: b.x, y: b.y });
+        }
+      }
+
+      const cos = Math.cos(dAngle);
+      const sin = Math.sin(dAngle);
+
+      const nextLayers = (prev.layers ?? []).map((layer) => ({
+        ...layer,
+        strokes: layer.strokes.map((stroke) => ({
+          ...stroke,
+          points: stroke.points.map((pt) => {
+            const info = boundPtMap.get(pt.id);
+            if (!info) return pt;
+            const bx = info.x;
+            const by = info.y;
+            const px = pt.x - bx;
+            const py = pt.y - by;
+            return {
+              ...pt,
+              x: bx + (px * cos - py * sin),
+              y: by + (px * sin + py * cos),
+            };
+          }),
+        })),
+      }));
+
+      return {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        bones: nextBones,
+        layers: nextLayers,
+      };
+    });
   }, []);
 
   const renameBone = useCallback(

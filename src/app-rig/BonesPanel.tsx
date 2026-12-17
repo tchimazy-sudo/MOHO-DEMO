@@ -130,20 +130,9 @@ export const BonesPanel: React.FC<BonesPanelProps> = ({ viewModel }) => {
 
                   {!isEditing && (
                     <div
-                      className="flex items-center gap-0.5 shrink-0"
+                      className="flex items-center gap-1 shrink-0"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {bone.parentId && (
-                        <button
-                          type="button"
-                          onClick={() => viewModel.reparentBone(bone.id, null)}
-                          title="Unparent bone"
-                          aria-label={`Unparent ${bone.name}`}
-                          className="p-1 rounded text-[#9CA3AF] hover:text-white hover:bg-[#323741] transition-colors"
-                        >
-                          <Unlink className="w-3 h-3" />
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => startRename(bone.id, bone.name)}
@@ -164,6 +153,48 @@ export const BonesPanel: React.FC<BonesPanelProps> = ({ viewModel }) => {
                       </button>
                     </div>
                   )}
+                </div>
+
+                {/* Parent info and Set/Clear parent actions */}
+                <div
+                  className="mt-1.5 pl-5 flex items-center justify-between text-[11px] text-[#9CA3AF]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <span>
+                    Parent:{' '}
+                    <strong className="text-[#E5E7EB]">
+                      {bone.parentId
+                        ? viewModel.bones.find((b) => b.id === bone.parentId)?.name ?? 'Bone'
+                        : 'Root'}
+                    </strong>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {bone.parentId && (
+                      <button
+                        type="button"
+                        onClick={() => viewModel.reparentBone(bone.id, null)}
+                        className="px-1.5 py-0.5 rounded bg-[#252930] hover:bg-[#2F343E] text-[#9CA3AF] hover:text-white text-[10px] transition-colors"
+                      >
+                        Clear Parent
+                      </button>
+                    )}
+                    <select
+                      value={bone.parentId ?? ''}
+                      onChange={(e) => viewModel.reparentBone(bone.id, e.target.value || null)}
+                      title="Set parent bone"
+                      aria-label={`Set parent for ${bone.name}`}
+                      className="bg-[#141619] border border-[#323741] rounded px-1.5 py-0.5 text-[10px] text-[#60A5FA] outline-none focus:border-[#3B82F6]"
+                    >
+                      <option value="">Set Parent...</option>
+                      {viewModel.bones
+                        .filter((b) => b.id !== bone.id)
+                        .map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                 </div>
 
                 {/* Show linked Switch Group with active layer highlighted */}
