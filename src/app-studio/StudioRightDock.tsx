@@ -43,6 +43,7 @@ export const StudioRightDock: React.FC<StudioRightDockProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [bottomTab, setBottomTab] = useState<'layers' | 'bones'>('layers');
   const [groupExpanded, setGroupExpanded] = useState(true);
+  const [switchGroupExpanded, setSwitchGroupExpanded] = useState<Record<string, boolean>>({});
   const [dragBoneId, setDragBoneId] = useState<string | null>(null);
 
   const filteredLayers = useMemo(() => {
@@ -387,69 +388,164 @@ export const StudioRightDock: React.FC<StudioRightDockProps> = ({
                 <BoneIcon className="w-3 h-3 text-[#22D3EE]" />
               </button>
 
-              {groupExpanded &&
-                filteredLayers.map((layer) => {
-                  const isActive = layer.id === vm.activeLayerId;
-                  const boundBone = layer.boundBoneId
-                    ? vm.restBones.find((b) => b.id === layer.boundBoneId)
-                    : null;
-                  return (
-                    <div
-                      key={layer.id}
-                      onClick={() => vm.setActiveLayerId(layer.id)}
-                      onDoubleClick={() => onOpenLayerProperties(layer)}
-                      className={`group h-6 pl-4 pr-1.5 rounded-[3px] flex items-center gap-1.5 text-[10px] cursor-pointer transition-colors ${
-                        isActive
-                          ? 'bg-[#2C4F59] text-white font-semibold'
-                          : 'text-[#B6BDC8] hover:bg-[#24282F] hover:text-white'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          vm.updateLayerProps(layer.id, { visible: !layer.visible }, 'Toggle Visibility');
-                        }}
-                        aria-label="Toggle layer visibility"
-                        className="text-[#8C95A3] hover:text-white shrink-0"
-                      >
-                        {layer.visible ? (
-                          <Eye className="w-3 h-3" />
-                        ) : (
-                          <EyeOff className="w-3 h-3 opacity-45" />
-                        )}
-                      </button>
+              {groupExpanded && (
+                <div className="space-y-[1px]">
+                  {/* Switch Layers / Groups */}
+                  {(vm.character.switchGroups ?? []).map((sg) => {
+                    const isSgExpanded = switchGroupExpanded[sg.id] ?? true;
+                    const activeIdx = vm.switchIndices[sg.id] ?? sg.currentIndex ?? 0;
+                    return (
+                      <div key={sg.id} className="space-y-[1px]">
+                        <div
+                          onClick={() => setSwitchGroupExpanded((prev) => ({ ...prev, [sg.id]: !isSgExpanded }))}
+                          className="h-6 pl-2 pr-1.5 rounded-[3px] flex items-center gap-1.5 text-[10px] text-[#22D3EE] bg-[#1E252C] hover:bg-[#252D36] cursor-pointer"
+                        >
+                          {isSgExpanded ? (
+                            <ChevronDown className="w-3 h-3 text-[#22D3EE]" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3 text-[#22D3EE]" />
+                          )}
+                          <span className="font-bold text-[11px]">🔀</span>
+                          <span className="truncate flex-1 font-semibold text-white">{sg.name} (Switch)</span>
+                          <span className="text-[8px] px-1 rounded bg-[#22D3EE]/20 text-[#22D3EE]">
+                            Active: #{activeIdx + 1}
+                          </span>
+                        </div>
 
-                      {layer.kind === 'reference' ? (
-                        <ImageIcon className="w-3 h-3 text-amber-400 shrink-0" />
-                      ) : (
-                        <span className="w-2.5 h-2.5 rounded-full border border-[#22D3EE] bg-[#22D3EE]/25 shrink-0" />
-                      )}
+                        {isSgExpanded &&
+                          sg.layers.map((layerId, lIdx) => {
+                            const subLayer = vm.character.layers.find((l) => l.id === layerId);
+                            if (!subLayer) return null;
+                            const isActive = subLayer.id === vm.activeLayerId;
+                            const isCurrentActiveSwitch = lIdx === activeIdx;
+                            const boundBone = subLayer.boundBoneId
+                              ? vm.restBones.find((b) => b.id === subLayer.boundBoneId)
+                              : null;
 
-                      <span className="truncate flex-1">{layer.name}</span>
+                            return (
+                              <div
+                                key={subLayer.id}
+                                onClick={() => vm.setActiveLayerId(subLayer.id)}
+                                onDoubleClick={() => onOpenLayerProperties(subLayer)}
+                                className={`group h-6 pl-6 pr-1.5 rounded-[3px] flex items-center gap-1.5 text-[10px] cursor-pointer transition-colors relative ${
+                                  isActive
+                                    ? 'bg-[#2C4F59] text-white font-semibold z-10 shadow-sm'
+                                    : isCurrentActiveSwitch
+                                    ? 'bg-[#1D343B]/70 text-[#22D3EE] font-medium'
+                                    : 'text-[#B6BDC8] hover:bg-[#24282F] hover:text-white'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    vm.updateLayerProps(subLayer.id, { visible: !subLayer.visible }, 'Toggle Visibility');
+                                  }}
+                                  aria-label="Toggle visibility"
+                                  className="text-[#8C95A3] hover:text-white shrink-0"
+                                >
+                                  {subLayer.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-45" />}
+                                </button>
 
-                      {boundBone && (
-                        <span className="text-[8px] px-1 rounded bg-[#22D3EE]/20 text-[#22D3EE] shrink-0 max-w-[52px] truncate">
-                          {boundBone.name}
-                        </span>
-                      )}
+                                <span className={`w-2 h-2 rounded-full border ${isCurrentActiveSwitch ? 'border-emerald-400 bg-emerald-400/50' : 'border-[#22D3EE] bg-[#22D3EE]/25'} shrink-0`} />
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          vm.updateLayerProps(layer.id, { locked: !layer.locked }, 'Toggle Lock');
-                        }}
-                        aria-label="Toggle lock"
-                        className={`shrink-0 ${
-                          layer.locked ? 'text-amber-400' : 'text-[#6B7280] opacity-0 group-hover:opacity-100'
-                        }`}
-                      >
-                        {layer.locked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
-                      </button>
-                    </div>
-                  );
-                })}
+                                <span className="truncate flex-1">
+                                  {subLayer.name} {isCurrentActiveSwitch ? '⭐' : ''}
+                                </span>
+
+                                {boundBone && (
+                                  <span className="text-[8px] px-1 rounded bg-[#22D3EE]/20 text-[#22D3EE] shrink-0 max-w-[48px] truncate">
+                                    {boundBone.name}
+                                  </span>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    vm.updateLayerProps(subLayer.id, { locked: !subLayer.locked }, 'Toggle Lock');
+                                  }}
+                                  aria-label="Toggle lock"
+                                  className={`shrink-0 ${
+                                    subLayer.locked ? 'text-amber-400' : 'text-[#6B7280] opacity-0 group-hover:opacity-100'
+                                  }`}
+                                >
+                                  {subLayer.locked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                                </button>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    );
+                  })}
+
+                  {/* Regular Layers not in any switch group */}
+                  {filteredLayers
+                    .filter((layer) => !(vm.character.switchGroups ?? []).some((sg) => sg.layers.includes(layer.id)))
+                    .map((layer) => {
+                      const isActive = layer.id === vm.activeLayerId;
+                      const boundBone = layer.boundBoneId
+                        ? vm.restBones.find((b) => b.id === layer.boundBoneId)
+                        : null;
+                      return (
+                        <div
+                          key={layer.id}
+                          onClick={() => vm.setActiveLayerId(layer.id)}
+                          onDoubleClick={() => onOpenLayerProperties(layer)}
+                          className={`group h-6 pl-4 pr-1.5 rounded-[3px] flex items-center gap-1.5 text-[10px] cursor-pointer transition-colors relative ${
+                            isActive
+                              ? 'bg-[#2C4F59] text-white font-semibold z-10 shadow-sm'
+                              : 'text-[#B6BDC8] hover:bg-[#24282F] hover:text-white'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              vm.updateLayerProps(layer.id, { visible: !layer.visible }, 'Toggle Visibility');
+                            }}
+                            aria-label="Toggle layer visibility"
+                            className="text-[#8C95A3] hover:text-white shrink-0"
+                          >
+                            {layer.visible ? (
+                              <Eye className="w-3 h-3" />
+                            ) : (
+                              <EyeOff className="w-3 h-3 opacity-45" />
+                            )}
+                          </button>
+
+                          {layer.kind === 'reference' ? (
+                            <ImageIcon className="w-3 h-3 text-amber-400 shrink-0" />
+                          ) : (
+                            <span className="w-2.5 h-2.5 rounded-full border border-[#22D3EE] bg-[#22D3EE]/25 shrink-0" />
+                          )}
+
+                          <span className="truncate flex-1">{layer.name}</span>
+
+                          {boundBone && (
+                            <span className="text-[8px] px-1 rounded bg-[#22D3EE]/20 text-[#22D3EE] shrink-0 max-w-[52px] truncate">
+                              {boundBone.name}
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              vm.updateLayerProps(layer.id, { locked: !layer.locked }, 'Toggle Lock');
+                            }}
+                            aria-label="Toggle lock"
+                            className={`shrink-0 ${
+                              layer.locked ? 'text-amber-400' : 'text-[#6B7280] opacity-0 group-hover:opacity-100'
+                            }`}
+                          >
+                            {layer.locked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
             </div>
 
             {/* Selected Layer Quick Bone-Binding Bar */}
