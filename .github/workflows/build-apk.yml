@@ -34,14 +34,14 @@ jobs:
 
       - name: Generate Android keystore
         run: |
-          keytool -genkeypair -v -keystore $GITHUB_WORKSPACE/release.keystore -alias mykey -keyalg RSA -keysize 2048 -validity 10000 -storepass ${{ secrets.KEYSTORE_PASSWORD }} -keypass ${{ secrets.KEYSTORE_PASSWORD }} -dname "CN=MOHO, OU=Dev, O=MOHO, L=Harare, S=Harare, C=ZW"
+          keytool -genkeypair -v -keystore $GITHUB_WORKSPACE/release.keystore -alias mykey -keyalg RSA -keysize 2048 -validity 10000 -storepass moho12345 -keypass moho12345 -dname "CN=MOHO, OU=Dev, O=MOHO, L=Harare, S=Harare, C=ZW"
 
       - name: Build Android APK
         run: |
           npx cap sync android
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/release.keystore -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} -Pandroid.injected.signing.key.alias=mykey -Pandroid.injected.signing.key.password=${{ secrets.KEYSTORE_PASSWORD }}
+          ./gradlew assembleRelease -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/release.keystore -Pandroid.injected.signing.store.password=moho12345 -Pandroid.injected.signing.key.alias=mykey -Pandroid.injected.signing.key.password=moho12345
           cd ..
 
       - name: Create Release
