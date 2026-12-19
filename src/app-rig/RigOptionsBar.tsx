@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Redo2, Trash2, Undo2, X } from 'lucide-react';
+import { Trash2, X } from 'lucide-react';
 import { BindPointsHelper } from '../shared-core';
 import { RigViewModel } from './useRigViewModel';
 
@@ -8,14 +8,14 @@ interface RigOptionsBarProps {
 }
 
 const BONE_PRESET_COLORS = [
-  '#F59E0B',
+  '#22D3EE',
+  '#38BDF8',
   '#3B82F6',
   '#10B981',
+  '#F59E0B',
   '#EF4444',
   '#8B5CF6',
   '#EC4899',
-  '#06B6D4',
-  '#64748B',
 ];
 
 const RIG_TOOL_HINTS: Record<string, string> = {
@@ -47,8 +47,8 @@ export const RigOptionsBar: React.FC<RigOptionsBarProps> = ({ viewModel }) => {
     : 0;
 
   return (
-    <div className="h-12 shrink-0 bg-[#1C1F24] border-b border-[#2A2E36] px-4 flex items-center justify-between gap-4 overflow-x-auto">
-      <div className="flex items-center gap-4 shrink-0">
+    <div className="h-11 shrink-0 bg-[#1C1E22] border-b border-[#2D3138] px-3 sm:px-4 flex items-center justify-between gap-3 overflow-x-auto">
+      <div className="flex items-center gap-3 sm:gap-4 shrink-0">
         {/* Bone Color Picker */}
         <div className="relative flex items-center gap-2">
           <span className="text-xs font-medium text-[#9CA3AF] whitespace-nowrap">
@@ -154,12 +154,37 @@ export const RigOptionsBar: React.FC<RigOptionsBarProps> = ({ viewModel }) => {
             }}
             onChange={(e) => viewModel.setActiveBoneStrength(Number(e.target.value))}
             aria-label="Bone strength"
-            className="w-24 sm:w-28 accent-[#3B82F6] cursor-pointer"
+            className="w-20 sm:w-24 accent-[#22D3EE] cursor-pointer"
           />
-          <span className="font-mono-tabular text-xs text-[#E5E7EB] w-11 text-right">
+          <span className="font-mono-tabular text-xs text-[#E5E7EB] w-10 text-right">
             {currentStrength}px
           </span>
         </div>
+
+        {/* Bone Scale Slider */}
+        {selectedBone && (
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-xs font-medium text-[#9CA3AF] whitespace-nowrap">
+              Scale
+            </span>
+            <input
+              type="range"
+              min={0.3}
+              max={2.5}
+              step={0.05}
+              value={selectedBone.scale ?? 1}
+              onPointerDown={() => viewModel.pushUndoSnapshot(undefined, 'Scale Bone')}
+              onChange={(e) =>
+                viewModel.setBoneScale(selectedBone.id, Number(e.target.value), false)
+              }
+              aria-label="Bone scale"
+              className="w-16 sm:w-20 accent-[#22D3EE] cursor-pointer"
+            />
+            <span className="font-mono-tabular text-xs text-[#E5E7EB] w-9 text-right">
+              {(selectedBone.scale ?? 1).toFixed(2)}×
+            </span>
+          </div>
+        )}
 
         {/* Smart Bone quick settings when SMART_BONE tool is active and a bone is selected */}
         {viewModel.activeTool === 'SMART_BONE' && selectedBone && (
@@ -297,31 +322,11 @@ export const RigOptionsBar: React.FC<RigOptionsBarProps> = ({ viewModel }) => {
         )}
       </div>
 
-      {/* Hint + Mobile Undo/Redo */}
+      {/* Hint */}
       <div className="flex items-center gap-2 shrink-0">
         <span className="hidden xl:inline text-xs text-[#9CA3AF] whitespace-nowrap">
           {RIG_TOOL_HINTS[viewModel.activeTool]}
         </span>
-        <div className="flex md:hidden items-center gap-1">
-          <button
-            type="button"
-            onClick={viewModel.undo}
-            disabled={!viewModel.canUndo}
-            aria-label="Undo"
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-md text-[#D1D5DB] hover:bg-[#2A2E36] disabled:opacity-35"
-          >
-            <Undo2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={viewModel.redo}
-            disabled={!viewModel.canRedo}
-            aria-label="Redo"
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-md text-[#D1D5DB] hover:bg-[#2A2E36] disabled:opacity-35"
-          >
-            <Redo2 className="w-4 h-4" />
-          </button>
-        </div>
       </div>
     </div>
   );

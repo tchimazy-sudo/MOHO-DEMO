@@ -29,12 +29,16 @@ export interface AudioTrack {
  */
 export type BoneSwitch = Record<string, string>;
 
+export type KeyframeEasing = 'linear' | 'ease-in' | 'ease-out' | 'step';
+
 export interface BoneKeyframe {
   frame: number;
   boneId: string;
   x: number;
   y: number;
   angle: number;
+  scale?: number;
+  easing?: KeyframeEasing;
 }
 
 export type AnimateTool =
@@ -43,10 +47,6 @@ export type AnimateTool =
   | 'ZOOM';
 
 export const SwitchGroupHelper = {
-  /**
-   * Returns a Set of layerIds that belong to ANY SwitchGroup,
-   * and a Set of layerIds that are currently ACTIVE (visible) in their SwitchGroup.
-   */
   getSwitchVisibility(
     switchGroups: SwitchGroup[],
     overrideIndices?: Record<string, number>
@@ -70,10 +70,6 @@ export const SwitchGroupHelper = {
     return { controlledLayerIds, activeLayerIds };
   },
 
-  /**
-   * Evaluates active layerIndex for every SwitchGroup at a given animation frame
-   * using SwitchKeyframes (most recent keyframe <= frame).
-   */
   evaluateSwitchIndicesAtFrame(
     switchGroups: SwitchGroup[],
     switchKeyframes: SwitchKeyframe[],
@@ -98,10 +94,6 @@ export const SwitchGroupHelper = {
     return result;
   },
 
-  /**
-   * Maps a bone's rotation angle (in radians) to a SwitchGroup layerIndex.
-   * Uses a full [-90deg, +90deg] or SmartBone range relative to rest angle.
-   */
   computeLayerIndexFromBone(bone: Bone, restBone: Bone | undefined, layerCount: number): number {
     if (layerCount <= 1) return 0;
     const baseAngle = restBone ? restBone.angle : -Math.PI / 2;
@@ -151,8 +143,16 @@ export const BoneSwitchHelper = {
   },
 };
 
+function applyEasing(t: number, easing: KeyframeEasing = 'linear'): number {
+  if (easing === 'step') return t < 1 ? 0 : 1;
+  if (easing === 'ease-in') return t * t;
+  if (easing === 'ease-out') return 1 - (1 - t) * (1 - t);
+  return t;
+}
+
 /**
- * Computes interpolated bone poses at a given frame from BoneKeyframes.
+ * Evaluates full forward-kinematics bone chain at a given frame:
+ * childWorld = parentWorld * childLocal (position, rotation, and scale cascade).
  */
 export function evaluateBonesAtFrame(
   restBones: Bone[],
@@ -166,7 +166,7 @@ export function evaluateBonesAtFrame(
       .filter((k) => k.boneId === rest.id)
       .sort((a, b) => a.frame - b.frame);
 
-    if (kfs.length === 0) return { ...rest };
+    if (kfs.length === 0) return { ...rest, scale: rest.scale ?? 1 };
 
     let prev: BoneKeyframe | null = null;
     let next: BoneKeyframe | null = null;
@@ -177,33 +177,42 @@ export function evaluateBonesAtFrame(
     }
 
     if (!prev && next) {
-      return { ...rest, x: next.x, y: next.y, angle: next.angle };
+      return { ...rest, x: next.x, y: next.y, angle: next.angle, scale: next.scale ?? 1 };
     }
     if (prev && !next) {
-      return { ...rest, x: prev.x, y: prev.y, angle: prev.angle };
+      return { ...rest, x: prev.x, y: prev.y, angle: prev.angle, scale: prev.scale ?? 1 };
     }
     if (prev && next) {
       const span = Math.max(1, next.frame - prev.frame);
-      const t = (frame - prev.frame) / span;
+      const rawT = (frame - prev.frame) / span;
+      const t = applyEasing(rawT, prev.easing ?? 'linear');
       let dAngle = next.angle - prev.angle;
       while (dAngle > Math.PI) dAngle -= Math.PI * 2;
       while (dAngle < -Math.PI) dAngle += Math.PI * 2;
+      const prevScale = prev.scale ?? 1;
+      const nextScale = next.scale ?? 1;
       return {
         ...rest,
         x: prev.x + (next.x - prev.x) * t,
         y: prev.y + (next.y - prev.y) * t,
         angle: prev.angle + dAngle * t,
+        scale: prevScale + (nextScale - prevScale) * t,
       };
     }
 
-    return { ...rest };
+    return { ...rest, scale: rest.scale ?? 1 };
   });
 
   const boneMap = new Map(basePosedBones.map((b) => [b.id, b]));
   const restMap = new Map(restBones.map((b) => [b.id, b]));
   const finalMap = new Map<string, Bone>();
 
-  const processBone = (boneId: string, parentPosedTip?: StagePoint, parentAngleDelta = 0) => {
+  const processBone = (
+    boneId: string,
+    parentWorldTip?: StagePoint,
+    parentAngleDelta = 0,
+    parentScaleRatio = 1
+  ) => {
     const bone = boneMap.get(boneId);
     const rest = restMap.get(boneId);
     if (!bone || !rest) return;
@@ -211,24 +220,21 @@ export function evaluateBonesAtFrame(
     let posedX = bone.x;
     let posedY = bone.y;
     let posedAngle = bone.angle;
+    const localScaleRatio = (bone.scale ?? 1) / Math.max(0.05, rest.scale ?? 1);
+    const worldScaleRatio = parentScaleRatio * localScaleRatio;
 
-    if (parentPosedTip && rest.parentId) {
+    if (parentWorldTip && rest.parentId) {
       const restParent = restMap.get(rest.parentId);
       if (restParent) {
         const restParentTip = getBoneTip(restParent);
-        const offsetX = rest.x - restParentTip.x;
-        const offsetY = rest.y - restParentTip.y;
-
+        const offsetX = (rest.x - restParentTip.x) * parentScaleRatio;
+        const offsetY = (rest.y - restParentTip.y) * parentScaleRatio;
         const cos = Math.cos(parentAngleDelta);
         const sin = Math.sin(parentAngleDelta);
 
-        posedX = parentPosedTip.x + (offsetX * cos - offsetY * sin);
-        posedY = parentPosedTip.y + (offsetX * sin + offsetY * cos);
+        posedX = parentWorldTip.x + (offsetX * cos - offsetY * sin);
+        posedY = parentWorldTip.y + (offsetX * sin + offsetY * cos);
         posedAngle = rest.angle + (bone.angle - rest.angle) + parentAngleDelta;
-      } else {
-        posedX = parentPosedTip.x;
-        posedY = parentPosedTip.y;
-        posedAngle = bone.angle + parentAngleDelta;
       }
     }
 
@@ -237,8 +243,8 @@ export function evaluateBonesAtFrame(
       x: posedX,
       y: posedY,
       angle: posedAngle,
+      scale: (rest.scale ?? 1) * worldScaleRatio,
     };
-
     finalMap.set(boneId, finalBone);
 
     const tip = getBoneTip(finalBone);
@@ -246,7 +252,7 @@ export function evaluateBonesAtFrame(
 
     const children = restBones.filter((b) => b.parentId === boneId);
     for (const child of children) {
-      processBone(child.id, tip, angleDelta);
+      processBone(child.id, tip, angleDelta, worldScaleRatio);
     }
   };
 
@@ -256,24 +262,23 @@ export function evaluateBonesAtFrame(
   }
 
   for (const b of basePosedBones) {
-    if (!finalMap.has(b.id)) {
-      finalMap.set(b.id, b);
-    }
+    if (!finalMap.has(b.id)) finalMap.set(b.id, b);
   }
 
   return restBones.map((rest) => finalMap.get(rest.id) ?? rest);
 }
 
 /**
- * Deforms a stage point bound to a bone from rest pose to posed bone.
+ * Deforms a stage point bound to a bone from rest pose to posed bone (with scale & rotation).
  */
 export function transformPointByBone(
   pt: StagePoint,
   restBone: Bone,
   posedBone: Bone
 ): StagePoint {
-  const dx = pt.x - restBone.x;
-  const dy = pt.y - restBone.y;
+  const scaleRatio = (posedBone.scale ?? 1) / Math.max(0.05, restBone.scale ?? 1);
+  const dx = (pt.x - restBone.x) * scaleRatio;
+  const dy = (pt.y - restBone.y) * scaleRatio;
   const dAngle = posedBone.angle - restBone.angle;
   const cos = Math.cos(dAngle);
   const sin = Math.sin(dAngle);
@@ -283,10 +288,6 @@ export function transformPointByBone(
   };
 }
 
-/**
- * Analyzes normalized waveform peaks [0..1] per frame bin and generates
- * Mouth SwitchKeyframes across the SwitchGroup's layers (closed -> A/E/I/O/U).
- */
 export function generateAutoLipSyncKeyframes(
   audioTrack: AudioTrack,
   switchGroup: SwitchGroup,
@@ -300,32 +301,25 @@ export function generateAutoLipSyncKeyframes(
   const keyframes: SwitchKeyframe[] = [];
   let lastLayerIdx = -1;
 
-  // Map mouth layer names heuristically if named (e.g. Rest/Closed, A, E, I, O, U)
   const findBestLayerIdx = (amplitude: number, delta: number, frameIdx: number): number => {
-    if (amplitude < 0.08) return 0; // silent / closed
+    if (amplitude < 0.08) return 0;
     const normalized = Math.min(1, (amplitude - 0.08) / 0.72);
     if (layerCount === 2) return normalized > 0.2 ? 1 : 0;
 
-    // Pick vowel index across available layers (index 0 is silent/rest if >=3 layers, or distribute across 1..layerCount-1)
     const activeStart = layerCount >= 4 ? 1 : 0;
     const activeSpan = layerCount - activeStart;
     if (activeSpan <= 1) return activeStart;
 
-    // Modulate slightly by energy delta & frame cadence so vowels vary naturally
     const vowelScore = Math.max(
       0,
-      Math.min(0.999, normalized * 0.75 + Math.abs(delta) * 0.25 + ((frameIdx % 3) * 0.08))
+      Math.min(0.999, normalized * 0.75 + Math.abs(delta) * 0.25 + (frameIdx % 3) * 0.08)
     );
     return activeStart + Math.floor(vowelScore * activeSpan);
   };
 
-  // Sample every 2 frames for clean, editable keyframes
   const step = Math.max(1, Math.round(fps / 12));
   for (let f = 0; f < totalFrames; f += step) {
-    const binIdx = Math.min(
-      bins.length - 1,
-      Math.floor((f / totalFrames) * bins.length)
-    );
+    const binIdx = Math.min(bins.length - 1, Math.floor((f / totalFrames) * bins.length));
     const prevBinIdx = Math.max(0, binIdx - 1);
     const amp = bins[binIdx] ?? 0;
     const delta = amp - (bins[prevBinIdx] ?? 0);
@@ -341,7 +335,6 @@ export function generateAutoLipSyncKeyframes(
     }
   }
 
-  // Ensure mouth closes cleanly at end of audio
   if (lastLayerIdx !== 0) {
     keyframes.push({
       frame: audioTrack.startFrame + totalFrames,

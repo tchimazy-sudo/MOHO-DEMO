@@ -36,12 +36,56 @@ export interface VectorStroke {
   shapeKind?: 'freehand' | 'rectangle' | 'circle' | 'line' | 'point';
 }
 
+/**
+ * Classic Moho Vector Layer Settings (Layer Properties -> Vectors tab).
+ */
+export interface VectorSettings {
+  scaleCompensation: boolean;
+  noisyOutlines: boolean;
+  noisyShapes: boolean;
+  animatedNoise: boolean;
+  noiseOffset: number; // Offset (pixels)
+  noiseScale: number; // Scale (pixels)
+  extraLines: number; // Extra sketch passes
+}
+
+export const DEFAULT_VECTOR_SETTINGS: VectorSettings = {
+  scaleCompensation: true,
+  noisyOutlines: false,
+  noisyShapes: false,
+  animatedNoise: false,
+  noiseOffset: 6,
+  noiseScale: 32,
+  extraLines: 0,
+};
+
+export interface ReferenceTransform {
+  x: number;
+  y: number;
+  scaleX: number;
+  scaleY: number;
+  rotation: number; // radians
+  flipX: boolean;
+  flipY: boolean;
+}
+
 export interface Layer {
   id: string;
   name: string;
   visible: boolean;
   opacity: number;
   strokes: VectorStroke[];
+  kind?: 'vector' | 'reference';
+  locked?: boolean;
+  boundBoneId?: string | null;
+  vectorSettings?: VectorSettings;
+  referenceImageDataUrl?: string;
+  referenceTransform?: ReferenceTransform;
+  referenceWidth?: number;
+  referenceHeight?: number;
+  cycleLoop?: boolean;
+  cycleStartFrame?: number;
+  cycleEndFrame?: number;
 }
 
 export interface Character {

@@ -1,17 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  BindPointsHelper,
   Bone,
   Character,
   StagePoint,
   SwitchGroupHelper,
-  VectorPoint,
   distanceBetween,
   evaluateBonesAtFrame,
   getBonePolygonPoints,
   getBoneTip,
-  transformPointByBone,
+  renderCharacterLayers,
 } from '../shared-core';
+import { useMultiTouchUndoRedo } from '../components/useMultiTouchUndoRedo';
 import { AnimateViewModel } from './useAnimateViewModel';
 
 interface StageCanvasProps {
@@ -20,46 +19,15 @@ interface StageCanvasProps {
 
 type DragMode = 'NONE' | 'POSE_MOVE_BONE' | 'POSE_ROTATE_TIP' | 'PAN' | 'ZOOM_DRAG';
 
-function traceStrokePath(
-  ctx: CanvasRenderingContext2D,
-  points: StagePoint[],
-  closed: boolean,
-  smooth: boolean
-) {
-  if (points.length === 0) return;
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-
-  if (!smooth || points.length < 3) {
-    for (let i = 1; i < points.length; i++) {
-      ctx.lineTo(points[i].x, points[i].y);
-    }
-    if (closed) ctx.closePath();
-    return;
-  }
-
-  const n = points.length;
-  const segCount = closed ? n : n - 1;
-  for (let i = 0; i < segCount; i++) {
-    const p0 = points[closed ? (i - 1 + n) % n : Math.max(0, i - 1)];
-    const p1 = points[i];
-    const p2 = points[(i + 1) % n];
-    const p3 = points[closed ? (i + 2) % n : Math.min(n - 1, i + 2)];
-
-    const c1x = p1.x + (p2.x - p0.x) / 6;
-    const c1y = p1.y + (p2.y - p0.y) / 6;
-    const c2x = p2.x - (p3.x - p1.x) / 6;
-    const c2y = p2.y - (p3.y - p1.y) / 6;
-    ctx.bezierCurveTo(c1x, c1y, c2x, c2y, p2.x, p2.y);
-  }
-  if (closed) ctx.closePath();
-}
-
 export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const [imageTick, setImageTick] = useState(0);
   const [canvasSize, setCanvasSize] = useState({ width: 960, height: 420 });
   const [spacePressed, setSpacePressed] = useState(false);
+
+  useMultiTouchUndoRedo(containerRef, viewModel.undo, viewModel.redo);
 
   const activePointersRef = useRef<Map<number, StagePoint>>(new Map());
   const isMultiTouchRef = useRef<boolean>(false);
@@ -73,6 +41,18 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
   const dragMovedRef = useRef<boolean>(false);
   const zoomDragMovedRef = useRef<boolean>(false);
   const zoomPivotRef = useRef<StagePoint | null>(null);
+
+  useEffect(() => {
+    for (const layer of viewModel.character.layers) {
+      if (layer.kind !== 'reference' || !layer.referenceImageDataUrl) continue;
+      if (!imageCacheRef.current.has(layer.referenceImageDataUrl)) {
+        const img = new Image();
+        img.onload = () => setImageTick((t) => t + 1);
+        img.src = layer.referenceImageDataUrl;
+        imageCacheRef.current.set(layer.referenceImageDataUrl, img);
+      }
+    }
+  }, [viewModel.character.layers]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -103,18 +83,11 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        if (e.shiftKey) {
-          viewModel.togglePlay();
-        } else {
-          setSpacePressed(true);
-        }
+        if (e.shiftKey) viewModel.togglePlay();
+        else setSpacePressed(true);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         viewModel.togglePlay();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) viewModel.redo();
-        else viewModel.undo();
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         viewModel.seekToFrame(viewModel.currentFrame + 1);
@@ -162,67 +135,6 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     };
   };
 
-  const renderCharacterPose = (
-    ctx: CanvasRenderingContext2D,
-    frameBones: Bone[],
-    switchIndices: Record<string, number>,
-    alphaScale = 1
-  ) => {
-    const { character, bones: restBones, pointBindings, switchGroups } = viewModel;
-    const restBoneById = new Map(restBones.map((b) => [b.id, b]));
-    const posedBoneById = new Map(frameBones.map((b) => [b.id, b]));
-
-    const { controlledLayerIds, activeLayerIds } =
-      SwitchGroupHelper.getSwitchVisibility(switchGroups, switchIndices);
-
-    const mapPoint = (pt: VectorPoint): StagePoint => {
-      const boundBoneId = BindPointsHelper.getBoundBoneId(pointBindings, pt.id);
-      if (!boundBoneId) return pt;
-      const rest = restBoneById.get(boundBoneId);
-      const posed = posedBoneById.get(boundBoneId);
-      if (!rest || !posed) return pt;
-      return transformPointByBone(pt, rest, posed);
-    };
-
-    for (let lIdx = character.layers.length - 1; lIdx >= 0; lIdx--) {
-      const layer = character.layers[lIdx];
-      if (!layer.visible) continue;
-      // BONE SWITCH PLAYBACK: hide all other layers in Switch Group, show ONLY selected layer
-      if (controlledLayerIds.has(layer.id) && !activeLayerIds.has(layer.id)) {
-        continue;
-      }
-
-      ctx.save();
-      ctx.globalAlpha = layer.opacity * alphaScale;
-      for (const stroke of layer.strokes) {
-        if (stroke.points.length === 0) continue;
-        const transformedPts = stroke.points.map(mapPoint);
-
-        if (transformedPts.length === 1) {
-          const pt = transformedPts[0];
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, Math.max(2.5, stroke.strokeWidth / 2), 0, Math.PI * 2);
-          ctx.fillStyle = stroke.color;
-          ctx.fill();
-        } else {
-          const isSmooth =
-            stroke.shapeKind !== 'rectangle' && stroke.shapeKind !== 'line';
-          traceStrokePath(ctx, transformedPts, stroke.closed, isSmooth);
-          if (stroke.fillColor) {
-            ctx.fillStyle = stroke.fillColor;
-            ctx.fill();
-          }
-          ctx.strokeStyle = stroke.color;
-          ctx.lineWidth = stroke.strokeWidth;
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
-  };
-
   const renderCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -240,13 +152,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    ctx.fillStyle = '#141619';
+    ctx.fillStyle = '#111214';
     ctx.fillRect(0, 0, canvasSize.width, canvasSize.height);
 
     const {
       character,
       bones: restBones,
       posedBones,
+      pointBindings,
       switchGroups,
       switchKeyframes,
       boneKeyframes,
@@ -254,6 +167,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       boneSwitches,
       currentFrame,
       onionSkin,
+      relativeOnions,
       isPlaying,
       zoom,
       panOffset,
@@ -268,34 +182,84 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     ctx.scale(zoom, zoom);
     ctx.translate(-character.width / 2, -character.height / 2);
 
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-    ctx.shadowBlur = 24 / zoom;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 28 / zoom;
     ctx.shadowOffsetY = 8 / zoom;
     ctx.fillStyle = character.backgroundColor;
     ctx.fillRect(0, 0, character.width, character.height);
     ctx.shadowColor = 'transparent';
 
-    ctx.strokeStyle = '#333942';
+    ctx.strokeStyle = '#2D3138';
     ctx.lineWidth = 1.5 / zoom;
     ctx.strokeRect(0, 0, character.width, character.height);
 
-    // Optional Onion Skin (previous frame)
-    if (onionSkin && currentFrame > 0) {
-      const prevFrame = currentFrame - 1;
-      const prevBones = evaluateBonesAtFrame(restBones, boneKeyframes, prevFrame);
-      const prevSwitches = SwitchGroupHelper.evaluateSwitchIndicesAtFrame(
-        switchGroups,
-        switchKeyframes,
-        prevFrame
-      );
-      renderCharacterPose(ctx, prevBones, prevSwitches, 0.22);
+    // Optional Onion Skin (previous frame or relative keyframe onion)
+    if (onionSkin || relativeOnions) {
+      let ghostFrames: number[] = [];
+      if (relativeOnions) {
+        const keyFrames = Array.from(new Set(boneKeyframes.map((k) => k.frame))).sort((a, b) => a - b);
+        const prevKf = [...keyFrames].reverse().find((f) => f < currentFrame);
+        const nextKf = keyFrames.find((f) => f > currentFrame);
+        if (prevKf !== undefined) ghostFrames.push(prevKf);
+        if (nextKf !== undefined) ghostFrames.push(nextKf);
+      } else if (currentFrame > 0) {
+        ghostFrames.push(currentFrame - 1);
+      }
+
+      for (const gf of ghostFrames) {
+        const gBones = evaluateBonesAtFrame(restBones, boneKeyframes, gf);
+        const gSwitches = SwitchGroupHelper.evaluateSwitchIndicesAtFrame(
+          switchGroups,
+          switchKeyframes,
+          gf
+        );
+        renderCharacterLayers(ctx, {
+          layers: character.layers,
+          restBones,
+          posedBones: gBones,
+          pointBindings,
+          switchGroups,
+          switchIndices: gSwitches,
+          frame: gf,
+          alphaScale: 0.22,
+          includeReferences: false,
+        });
+      }
     }
 
-    // Main active frame render
-    renderCharacterPose(ctx, posedBones, activeSwitchIndices, 1);
+    // Active frame render via shared Moho engine (supports boundBoneId, noisy/animated outlines, switch playback)
+    renderCharacterLayers(ctx, {
+      layers: character.layers,
+      restBones,
+      posedBones,
+      pointBindings,
+      switchGroups,
+      switchIndices: activeSwitchIndices,
+      frame: currentFrame,
+      alphaScale: 1,
+      includeReferences: true,
+      imageCache: imageCacheRef.current,
+    });
 
-    // Render interactive bone rig overlay when paused (hide clutter while playing unless selected)
+    // Interactive translucent cyan/teal Moho bone rig overlay when paused
     if (!isPlaying) {
+      const boneById = new Map(posedBones.map((b) => [b.id, b]));
+      for (const bone of posedBones) {
+        if (!bone.parentId) continue;
+        const parent = boneById.get(bone.parentId);
+        if (!parent) continue;
+        const tip = getBoneTip(parent);
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(bone.x, bone.y);
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.45)';
+        ctx.lineWidth = 1.4 / zoom;
+        ctx.setLineDash([4 / zoom, 3 / zoom]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       for (const bone of posedBones) {
         const isSelected = bone.id === selectedBoneId;
         const isSwitchDriver = Boolean(boneSwitches[bone.id]);
@@ -305,33 +269,33 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(poly[0].x, poly[0].y);
-        for (let i = 1; i < poly.length; i++) {
-          ctx.lineTo(poly[i].x, poly[i].y);
-        }
+        for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
         ctx.closePath();
 
-        ctx.fillStyle = isSelected ? `${bone.color}48` : `${bone.color}1F`;
+        ctx.fillStyle = isSelected ? 'rgba(34, 211, 238, 0.34)' : 'rgba(34, 211, 238, 0.16)';
         ctx.fill();
-        ctx.strokeStyle = isSelected ? '#3B82F6' : bone.color;
+        ctx.strokeStyle = isSelected ? '#FFFFFF' : bone.color || '#22D3EE';
         ctx.lineWidth = (isSelected ? 2.2 : 1.4) / zoom;
         ctx.stroke();
 
+        // Base joint circle
         ctx.beginPath();
         ctx.arc(bone.x, bone.y, (isSelected ? 5.5 : 4) / zoom, 0, Math.PI * 2);
-        ctx.fillStyle = isSelected ? '#3B82F6' : '#FFFFFF';
+        ctx.fillStyle = isSelected ? '#22D3EE' : '#0B1114';
         ctx.fill();
-        ctx.lineWidth = 1.5 / zoom;
-        ctx.strokeStyle = isSelected ? '#FFFFFF' : bone.color;
+        ctx.lineWidth = 1.6 / zoom;
+        ctx.strokeStyle = isSelected ? '#FFFFFF' : '#22D3EE';
         ctx.stroke();
 
+        // Tip joint handle
         ctx.beginPath();
         ctx.arc(tip.x, tip.y, (isSelected ? 5 : 3.2) / zoom, 0, Math.PI * 2);
-        ctx.fillStyle = isSelected ? '#60A5FA' : bone.color;
+        ctx.fillStyle = isSelected ? '#FFFFFF' : '#22D3EE';
         ctx.fill();
 
         if (isSwitchDriver) {
           ctx.font = `600 ${Math.max(9, 10 / zoom)}px "Plus Jakarta Sans", sans-serif`;
-          ctx.fillStyle = '#2563EB';
+          ctx.fillStyle = '#22D3EE';
           ctx.fillText(`${bone.name} (Switch)`, bone.x + 8 / zoom, bone.y - 8 / zoom);
         }
         ctx.restore();
@@ -340,7 +304,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
     ctx.restore();
     ctx.restore();
-  }, [canvasSize.height, canvasSize.width, viewModel]);
+  }, [canvasSize.height, canvasSize.width, imageTick, viewModel]);
 
   useEffect(() => {
     renderCanvas();
@@ -411,11 +375,9 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
       if (pinchStateRef.current && pinchStateRef.current.dist > 4 && newDist > 4) {
         const factor = newDist / pinchStateRef.current.dist;
-        const midDx = newMid.x - pinchStateRef.current.mid.x;
-        const midDy = newMid.y - pinchStateRef.current.mid.y;
         viewModel.setPanOffset((prev) => ({
-          x: prev.x + midDx,
-          y: prev.y + midDy,
+          x: prev.x + (newMid.x - pinchStateRef.current!.mid.x),
+          y: prev.y + (newMid.y - pinchStateRef.current!.mid.y),
         }));
         viewModel.zoomByFactor(factor, {
           x: newMid.x - canvasSize.width / 2,
@@ -433,9 +395,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
     if (mode === 'PAN') {
       const prev = lastScreenPtRef.current ?? localPt;
-      const dx = localPt.x - prev.x;
-      const dy = localPt.y - prev.y;
-      viewModel.setPanOffset((p) => ({ x: p.x + dx, y: p.y + dy }));
+      viewModel.setPanOffset((p) => ({ x: p.x + localPt.x - prev.x, y: p.y + localPt.y - prev.y }));
       lastScreenPtRef.current = localPt;
     } else if (mode === 'POSE_MOVE_BONE' && activeBoneIdRef.current) {
       const prevStage = lastStagePtRef.current ?? stagePt;
@@ -443,7 +403,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       const dy = stagePt.y - prevStage.y;
       if (Math.hypot(dx, dy) > 0.01) {
         if (!dragMovedRef.current && dragSnapshotRef.current) {
-          viewModel.pushUndoSnapshot(dragSnapshotRef.current);
+          viewModel.pushUndoSnapshot(dragSnapshotRef.current, 'Bone Moved');
           dragMovedRef.current = true;
         }
         viewModel.poseMoveBoneBy(activeBoneIdRef.current, dx, dy);
@@ -451,7 +411,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       lastStagePtRef.current = stagePt;
     } else if (mode === 'POSE_ROTATE_TIP' && activeBoneIdRef.current) {
       if (!dragMovedRef.current && dragSnapshotRef.current) {
-        viewModel.pushUndoSnapshot(dragSnapshotRef.current);
+        viewModel.pushUndoSnapshot(dragSnapshotRef.current, 'Bone Rotated');
         dragMovedRef.current = true;
       }
       viewModel.poseRotateBoneTipTo(activeBoneIdRef.current, stagePt);
@@ -468,9 +428,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
   const cleanupPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     activePointersRef.current.delete(e.pointerId);
-    if (activePointersRef.current.size < 2) {
-      pinchStateRef.current = null;
-    }
+    if (activePointersRef.current.size < 2) pinchStateRef.current = null;
     if (activePointersRef.current.size === 0) {
       if (isMultiTouchRef.current) {
         isMultiTouchRef.current = false;
@@ -502,8 +460,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     const localPt = getLocalCoords(e);
     if (Math.abs(e.deltaY) > 0) {
-      const factor = Math.exp(-e.deltaY * 0.0018);
-      viewModel.zoomByFactor(factor, {
+      viewModel.zoomByFactor(Math.exp(-e.deltaY * 0.0018), {
         x: localPt.x - canvasSize.width / 2,
         y: localPt.y - canvasSize.height / 2,
       });
@@ -520,7 +477,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
   return (
     <div
       ref={containerRef}
-      className="relative flex-1 h-full w-full overflow-hidden bg-[#141619] select-none"
+      className="relative flex-1 h-full w-full overflow-hidden bg-[#111214] select-none"
     >
       <canvas
         ref={canvasRef}
@@ -534,8 +491,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
         className={`block w-full h-full touch-none ${cursorClass}`}
       />
 
-      <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-3 text-xs text-[#9CA3AF]">
-        <span className="font-mono-tabular bg-[#1C1F24]/90 border border-[#2A2E36] rounded-md px-2.5 py-1">
+      <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-2 text-[11px] text-[#9CA3AF]">
+        <span className="font-mono-tabular bg-[#1C1E22]/90 border border-[#2D3138] rounded-md px-2.5 py-1">
           Frame {viewModel.currentFrame} / {viewModel.totalFrames - 1} · {viewModel.fps} fps
         </span>
       </div>

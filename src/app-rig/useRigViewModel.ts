@@ -15,6 +15,7 @@ import {
   SwitchGroup,
   createBoneFromEndpoints,
   createDefaultCharacter,
+  createHumanoidSkeleton,
   distanceBetween,
   distancePointToBone,
   downloadMohoFile,
@@ -22,6 +23,11 @@ import {
   getBoneTip,
   parseMohoFile,
 } from '../shared-core';
+
+interface HistoryEntry {
+  character: Character;
+  label: string;
+}
 
 const RIG_AUTOSAVE_KEY = 'moho_rig_autosave_v1';
 const STUDIO_SHARED_KEY = 'moho_studio_shared_v1';
@@ -83,9 +89,10 @@ export interface RigViewModel {
 
   undo: () => void;
   redo: () => void;
-  pushUndoSnapshot: (snapshot?: Character) => void;
+  pushUndoSnapshot: (snapshot?: Character, label?: string) => void;
 
   createBone: (start: StagePoint, end: StagePoint) => Bone;
+  addHumanoidPreset: () => void;
   hitTestBone: (stagePt: StagePoint) => BoneHitResult | null;
   moveBoneBy: (boneId: string, dx: number, dy: number) => void;
   rotateBoneTipTo: (boneId: string, tipStagePt: StagePoint) => void;
@@ -93,11 +100,13 @@ export interface RigViewModel {
   deleteBone: (boneId: string) => void;
   reparentBone: (childId: string, newParentId: string | null) => boolean;
   setBoneStrength: (boneId: string, strength: number, recordUndo?: boolean) => void;
+  setBoneScale: (boneId: string, scale: number, recordUndo?: boolean) => void;
   setBoneColor: (boneId: string, color: string) => void;
   updateSmartBone: (boneId: string, config: SmartBoneConfig) => void;
 
   bindPointAt: (stagePt: StagePoint) => boolean;
   unbindAt: (stagePt: StagePoint) => boolean;
+  bindLayerToBone: (layerId: string, boneId: string | null) => void;
 
   toggleLayerVisibility: (layerId: string) => void;
 
@@ -136,8 +145,8 @@ export function useRigViewModel(): RigViewModel {
   const [openedFileName, setOpenedFileName] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const pastRef = useRef<Character[]>([]);
-  const futureRef = useRef<Character[]>([]);
+  const pastRef = useRef<HistoryEntry[]>([]);
+  const futureRef = useRef<HistoryEntry[]>([]);
   const [, setHistoryTick] = useState(0);
 
   const characterRef = useRef(character);
@@ -198,9 +207,9 @@ export function useRigViewModel(): RigViewModel {
     }
   }, [character]);
 
-  const pushUndoSnapshot = useCallback((snapshot?: Character) => {
+  const pushUndoSnapshot = useCallback((snapshot?: Character, label = 'Rig Edit') => {
     const snap = cloneCharacter(snapshot ?? characterRef.current);
-    pastRef.current = [...pastRef.current.slice(-(MAX_HISTORY - 1)), snap];
+    pastRef.current = [...pastRef.current.slice(-(MAX_HISTORY - 1)), { character: snap, label }];
     futureRef.current = [];
     setHistoryTick((t) => t + 1);
   }, []);
@@ -210,25 +219,28 @@ export function useRigViewModel(): RigViewModel {
     if (past.length === 0) return;
     const previous = past[past.length - 1];
     pastRef.current = past.slice(0, -1);
-    futureRef.current = [cloneCharacter(characterRef.current), ...futureRef.current].slice(
-      0,
-      MAX_HISTORY
-    );
-    setCharacter(previous);
+    futureRef.current = [
+      { character: cloneCharacter(characterRef.current), label: previous.label },
+      ...futureRef.current,
+    ].slice(0, MAX_HISTORY);
+    setCharacter(previous.character);
     setHistoryTick((t) => t + 1);
-  }, []);
+    showToast(`Undone - ${previous.label}`);
+  }, [showToast]);
 
   const redo = useCallback(() => {
     const future = futureRef.current;
     if (future.length === 0) return;
     const next = future[0];
     futureRef.current = future.slice(1);
-    pastRef.current = [...pastRef.current, cloneCharacter(characterRef.current)].slice(
-      -MAX_HISTORY
-    );
-    setCharacter(next);
+    pastRef.current = [
+      ...pastRef.current,
+      { character: cloneCharacter(characterRef.current), label: next.label },
+    ].slice(-MAX_HISTORY);
+    setCharacter(next.character);
     setHistoryTick((t) => t + 1);
-  }, []);
+    showToast(`Redone - ${next.label}`);
+  }, [showToast]);
 
   const setZoom = useCallback((nextZoom: number) => {
     const clamped = Math.max(0.15, Math.min(8, nextZoom));
@@ -269,25 +281,34 @@ export function useRigViewModel(): RigViewModel {
 
   const createBone = useCallback(
     (start: StagePoint, end: StagePoint): Bone => {
-      pushUndoSnapshot();
+      pushUndoSnapshot(undefined, 'Create Bone');
       const currentBones = characterRef.current.bones ?? [];
       const newId = generateId('bone');
 
-      let parentId =
+      let parentId: string | null =
         selectedBoneIdRef.current &&
         currentBones.some((b) => b.id === selectedBoneIdRef.current)
           ? selectedBoneIdRef.current
           : null;
       let effectiveStart = { x: start.x, y: start.y };
 
-      const tipThreshold = 28;
+      // Snap to nearest bone tip if starting close to a tip
+      const tipThreshold = 34;
+      let snapped = false;
       for (const bone of currentBones) {
         const tip = getBoneTip(bone);
         if (distanceBetween(start, tip) <= tipThreshold) {
           effectiveStart = { x: tip.x, y: tip.y };
           parentId = bone.id;
+          snapped = true;
           break;
         }
+      }
+
+      // Auto-parent to nearest bone above/nearby when no parent explicitly selected
+      if (!snapped && !parentId && currentBones.length > 0) {
+        const nearest = BoneHierarchy.findNearestParentBone(currentBones, start);
+        if (nearest) parentId = nearest.bone.id;
       }
 
       const dragLen = distanceBetween(effectiveStart, end);
@@ -311,10 +332,27 @@ export function useRigViewModel(): RigViewModel {
         bones: [...(prev.bones ?? []), newBone],
       }));
       setSelectedBoneId(newId);
+      if (parentId) {
+        const parentName = currentBones.find((b) => b.id === parentId)?.name ?? 'Bone';
+        showToast(`Created "${boneName}" connected to ${parentName}`);
+      }
       return newBone;
     },
-    [activeBoneColor, activeBoneStrength, pushUndoSnapshot]
+    [activeBoneColor, activeBoneStrength, pushUndoSnapshot, showToast]
   );
+
+  const addHumanoidPreset = useCallback(() => {
+    pushUndoSnapshot(undefined, 'Add Humanoid Rig');
+    const char = characterRef.current;
+    const skeleton = createHumanoidSkeleton(char.width / 2, char.height / 2 + 40);
+    setCharacter((prev) => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      bones: [...(prev.bones ?? []), ...skeleton],
+    }));
+    if (skeleton[0]) setSelectedBoneId(skeleton[0].id);
+    showToast('Added connected Humanoid Rig (Hips, Spine, Head, Arms, Legs)');
+  }, [pushUndoSnapshot, showToast]);
 
   const hitTestBone = useCallback((stagePt: StagePoint): BoneHitResult | null => {
     const currentBones = characterRef.current.bones ?? [];
@@ -363,15 +401,20 @@ export function useRigViewModel(): RigViewModel {
         descendantIds.has(b.id) ? { ...b, x: b.x + dx, y: b.y + dy } : b
       );
 
-      const nextLayers = (prev.layers ?? []).map((layer) => ({
-        ...layer,
-        strokes: layer.strokes.map((stroke) => ({
-          ...stroke,
-          points: stroke.points.map((pt) =>
-            boundPtIds.has(pt.id) ? { ...pt, x: pt.x + dx, y: pt.y + dy } : pt
-          ),
-        })),
-      }));
+      const nextLayers = (prev.layers ?? []).map((layer) => {
+        const layerBoundToChain = Boolean(layer.boundBoneId && descendantIds.has(layer.boundBoneId));
+        return {
+          ...layer,
+          strokes: layer.strokes.map((stroke) => ({
+            ...stroke,
+            points: stroke.points.map((pt) =>
+              boundPtIds.has(pt.id) || layerBoundToChain
+                ? { ...pt, x: pt.x + dx, y: pt.y + dy }
+                : pt
+            ),
+          })),
+        };
+      });
 
       return {
         ...prev,
@@ -416,40 +459,35 @@ export function useRigViewModel(): RigViewModel {
       updateChildren(target.id, getBoneTip(rootBone), dAngle);
 
       const nextBones = bones.map((b) => intermediateMap.get(b.id) ?? b);
-
       const descendantIds = new Set(getAllDescendantIds(bones, boneId));
       descendantIds.add(boneId);
 
-      const boundPtMap = new Map<string, { x: number; y: number }>();
-      for (const [ptId, bId] of Object.entries(prev.pointBindings ?? {})) {
-        if (descendantIds.has(bId)) {
-          const b = intermediateMap.get(bId);
-          if (b) boundPtMap.set(ptId, { x: b.x, y: b.y });
-        }
-      }
-
       const cos = Math.cos(dAngle);
       const sin = Math.sin(dAngle);
+      const pivotX = target.x;
+      const pivotY = target.y;
 
-      const nextLayers = (prev.layers ?? []).map((layer) => ({
-        ...layer,
-        strokes: layer.strokes.map((stroke) => ({
-          ...stroke,
-          points: stroke.points.map((pt) => {
-            const info = boundPtMap.get(pt.id);
-            if (!info) return pt;
-            const bx = info.x;
-            const by = info.y;
-            const px = pt.x - bx;
-            const py = pt.y - by;
-            return {
-              ...pt,
-              x: bx + (px * cos - py * sin),
-              y: by + (px * sin + py * cos),
-            };
-          }),
-        })),
-      }));
+      const nextLayers = (prev.layers ?? []).map((layer) => {
+        const layerBoundToChain = Boolean(layer.boundBoneId && descendantIds.has(layer.boundBoneId));
+        return {
+          ...layer,
+          strokes: layer.strokes.map((stroke) => ({
+            ...stroke,
+            points: stroke.points.map((pt) => {
+              const ptBoneId = (prev.pointBindings ?? {})[pt.id];
+              const ptBoundToChain = Boolean(ptBoneId && descendantIds.has(ptBoneId));
+              if (!ptBoundToChain && !layerBoundToChain) return pt;
+              const px = pt.x - pivotX;
+              const py = pt.y - pivotY;
+              return {
+                ...pt,
+                x: pivotX + (px * cos - py * sin),
+                y: pivotY + (px * sin + py * cos),
+              };
+            }),
+          })),
+        };
+      });
 
       return {
         ...prev,
@@ -527,13 +565,28 @@ export function useRigViewModel(): RigViewModel {
   const setBoneStrength = useCallback(
     (boneId: string, strength: number, recordUndo = true) => {
       const clamped = Math.max(10, Math.min(300, Math.round(strength)));
-      if (recordUndo) pushUndoSnapshot();
+      if (recordUndo) pushUndoSnapshot(undefined, 'Bone Strength');
       setActiveBoneStrengthState(clamped);
       setCharacter((prev) => ({
         ...prev,
         updatedAt: new Date().toISOString(),
         bones: (prev.bones ?? []).map((b) =>
           b.id === boneId ? { ...b, strength: clamped } : b
+        ),
+      }));
+    },
+    [pushUndoSnapshot]
+  );
+
+  const setBoneScale = useCallback(
+    (boneId: string, scale: number, recordUndo = true) => {
+      const clamped = Math.max(0.25, Math.min(3, Number(scale.toFixed(2))));
+      if (recordUndo) pushUndoSnapshot(undefined, 'Scale Bone');
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        bones: (prev.bones ?? []).map((b) =>
+          b.id === boneId ? { ...b, scale: clamped } : b
         ),
       }));
     },
@@ -701,9 +754,26 @@ export function useRigViewModel(): RigViewModel {
     [hitTestBone, pushUndoSnapshot, showToast]
   );
 
+  const bindLayerToBone = useCallback(
+    (layerId: string, boneId: string | null) => {
+      pushUndoSnapshot(undefined, boneId ? 'Bind Layer' : 'Unbind Layer');
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        layers: prev.layers.map((l) =>
+          l.id === layerId ? { ...l, boundBoneId: boneId } : l
+        ),
+      }));
+      const layerName = characterRef.current.layers.find((l) => l.id === layerId)?.name ?? 'Layer';
+      const boneName = boneId ? characterRef.current.bones?.find((b) => b.id === boneId)?.name : null;
+      showToast(boneName ? `Bound "${layerName}" to ${boneName}` : `Unbound "${layerName}"`);
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
   const toggleLayerVisibility = useCallback(
     (layerId: string) => {
-      pushUndoSnapshot();
+      pushUndoSnapshot(undefined, 'Layer Visibility');
       setCharacter((prev) => ({
         ...prev,
         updatedAt: new Date().toISOString(),
@@ -1033,6 +1103,7 @@ export function useRigViewModel(): RigViewModel {
     pushUndoSnapshot,
 
     createBone,
+    addHumanoidPreset,
     hitTestBone,
     moveBoneBy,
     rotateBoneTipTo,
@@ -1040,11 +1111,13 @@ export function useRigViewModel(): RigViewModel {
     deleteBone,
     reparentBone,
     setBoneStrength,
+    setBoneScale,
     setBoneColor,
     updateSmartBone,
 
     bindPointAt,
     unbindAt,
+    bindLayerToBone,
 
     toggleLayerVisibility,
 

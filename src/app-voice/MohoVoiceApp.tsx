@@ -9,6 +9,7 @@ import {
   Send,
   Share2,
   Sparkles,
+  Trash2,
   Upload,
   UserCheck,
   Volume2,
@@ -65,6 +66,7 @@ export const MohoVoiceApp: React.FC<MohoVoiceAppProps> = ({ onSendToAnimate }) =
   const [isConverting, setIsConverting] = useState(false);
   const [convertProgress, setConvertProgress] = useState(0);
   const [convertedAudioUrl, setConvertedAudioUrl] = useState<string | null>(null);
+  const [lastDeletedConverted, setLastDeletedConverted] = useState<string | null>(null);
 
   const [isPlayingSource, setIsPlayingSource] = useState(false);
   const [isPlayingConverted, setIsPlayingConverted] = useState(false);
@@ -235,6 +237,20 @@ export const MohoVoiceApp: React.FC<MohoVoiceAppProps> = ({ onSendToAnimate }) =
     link.click();
     document.body.removeChild(link);
     showToast('Downloaded converted WAV file.');
+  };
+
+  const deleteConvertedFile = () => {
+    if (!convertedAudioUrl) return;
+    setLastDeletedConverted(convertedAudioUrl);
+    setConvertedAudioUrl(null);
+    showToast('Deleted converted audio. Tap Undo to restore.');
+  };
+
+  const undoDeleteConverted = () => {
+    if (!lastDeletedConverted) return;
+    setConvertedAudioUrl(lastDeletedConverted);
+    setLastDeletedConverted(null);
+    showToast('Undone - Converted Audio Restored');
   };
 
   const sendToAnimateApp = () => {
@@ -499,14 +515,37 @@ export const MohoVoiceApp: React.FC<MohoVoiceAppProps> = ({ onSendToAnimate }) =
 
                 <button
                   type="button"
+                  onClick={deleteConvertedFile}
+                  className="min-h-[38px] px-3 rounded-xl text-xs font-medium text-[#FCA5A5] bg-[#7F1D1D]/25 hover:bg-[#7F1D1D]/45 border border-[#991B1B]/40 flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={sendToAnimateApp}
-                  className="min-h-[38px] px-4 rounded-xl text-xs font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] flex items-center gap-1.5 transition-colors ml-auto shadow-md cursor-pointer"
+                  className="min-h-[38px] px-4 rounded-xl text-xs font-semibold text-[#0B1114] bg-[#22D3EE] hover:bg-[#06B6D4] flex items-center gap-1.5 transition-colors ml-auto shadow-md cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
                   <span>Send to ANIMATE (Lip Sync)</span>
                   <ArrowRight className="w-3.5 h-3.5 ml-0.5" />
                 </button>
               </div>
+            </div>
+          )}
+
+          {lastDeletedConverted && !convertedAudioUrl && (
+            <div className="bg-[#16191D] border border-[#22D3EE]/40 rounded-xl p-3 flex items-center justify-between gap-3">
+              <span className="text-xs text-[#D1D5DB]">Converted audio deleted.</span>
+              <button
+                type="button"
+                onClick={undoDeleteConverted}
+                className="min-h-[36px] px-3 rounded-lg text-xs font-semibold text-[#0B1114] bg-[#22D3EE] hover:bg-[#06B6D4] flex items-center gap-1.5 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Undo Delete</span>
+              </button>
             </div>
           )}
         </div>

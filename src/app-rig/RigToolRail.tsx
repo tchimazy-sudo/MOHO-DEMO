@@ -44,7 +44,7 @@ export const RigToolRail: React.FC<RigToolRailProps> = ({
   return (
     <aside
       aria-label="Rigging Tools"
-      className="w-16 shrink-0 bg-[#1C1F24] border-r border-[#2A2E36] py-3 px-2 flex flex-col items-center gap-1.5 overflow-y-auto"
+      className="w-15 sm:w-16 shrink-0 bg-[#15171A] border-r border-[#2D3138] py-2 px-1.5 flex flex-col items-center gap-1 overflow-y-auto"
     >
       {RIG_TOOL_ITEMS.map((item) => {
         const Icon = item.icon;
@@ -59,8 +59,8 @@ export const RigToolRail: React.FC<RigToolRailProps> = ({
             aria-pressed={isActive}
             className={`w-12 min-h-[44px] py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors shrink-0 ${
               isActive
-                ? 'bg-[#3B82F6] text-white'
-                : 'text-[#9CA3AF] hover:text-white hover:bg-[#252930]'
+                ? 'bg-[#22D3EE] text-[#0B1114] font-semibold'
+                : 'text-[#9CA3AF] hover:text-white hover:bg-[#25282E]'
             }`}
           >
             <Icon className="w-4 h-4 shrink-0" />

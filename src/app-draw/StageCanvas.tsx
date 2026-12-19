@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Character,
+  Layer,
   StagePoint,
   VectorPoint,
   createCirclePoints,
@@ -8,8 +9,11 @@ import {
   createRectanglePoints,
   distanceBetween,
   generateId,
+  renderCharacterLayers,
   simplifyVectorPoints,
+  traceSmoothStrokePath,
 } from '../shared-core';
+import { useMultiTouchUndoRedo } from '../components/useMultiTouchUndoRedo';
 import { DrawViewModel } from './useDrawViewModel';
 
 interface StageCanvasProps {
@@ -23,57 +27,72 @@ type DragMode =
   | 'SHAPE'
   | 'PAN'
   | 'SELECT_MOVE'
+  | 'REF_MOVE'
+  | 'REF_RESIZE'
+  | 'REF_ROTATE'
   | 'ZOOM_DRAG'
   | 'EYEDROPPER';
 
-function traceStrokePath(
-  ctx: CanvasRenderingContext2D,
-  points: VectorPoint[],
-  closed: boolean,
-  smooth: boolean
-) {
-  if (points.length === 0) return;
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
+function getReferenceCorners(layer: Layer): {
+  center: StagePoint;
+  corners: StagePoint[];
+  rotateHandle: StagePoint;
+  w: number;
+  h: number;
+} | null {
+  const t = layer.referenceTransform;
+  if (!t) return null;
+  const w = (layer.referenceWidth || 400) * t.scaleX;
+  const h = (layer.referenceHeight || 400) * t.scaleY;
+  const cos = Math.cos(t.rotation);
+  const sin = Math.sin(t.rotation);
+  const toWorld = (lx: number, ly: number): StagePoint => ({
+    x: t.x + lx * cos - ly * sin,
+    y: t.y + lx * sin + ly * cos,
+  });
+  return {
+    center: { x: t.x, y: t.y },
+    corners: [
+      toWorld(-w / 2, -h / 2),
+      toWorld(w / 2, -h / 2),
+      toWorld(w / 2, h / 2),
+      toWorld(-w / 2, h / 2),
+    ],
+    rotateHandle: toWorld(0, -h / 2 - 28),
+    w,
+    h,
+  };
+}
 
-  if (!smooth || points.length < 3) {
-    for (let i = 1; i < points.length; i++) {
-      ctx.lineTo(points[i].x, points[i].y);
-    }
-    if (closed) ctx.closePath();
-    return;
-  }
-
-  const n = points.length;
-  const segCount = closed ? n : n - 1;
-  for (let i = 0; i < segCount; i++) {
-    const p0 = points[closed ? (i - 1 + n) % n : Math.max(0, i - 1)];
-    const p1 = points[i];
-    const p2 = points[(i + 1) % n];
-    const p3 = points[closed ? (i + 2) % n : Math.min(n - 1, i + 2)];
-
-    const c1x = p1.x + (p2.x - p0.x) / 6;
-    const c1y = p1.y + (p2.y - p0.y) / 6;
-    const c2x = p2.x - (p3.x - p1.x) / 6;
-    const c2y = p2.y - (p3.y - p1.y) / 6;
-    ctx.bezierCurveTo(c1x, c1y, c2x, c2y, p2.x, p2.y);
-  }
-  if (closed) ctx.closePath();
+function pointInReferenceBox(pt: StagePoint, layer: Layer): boolean {
+  const t = layer.referenceTransform;
+  if (!t) return false;
+  const dx = pt.x - t.x;
+  const dy = pt.y - t.y;
+  const cos = Math.cos(-t.rotation);
+  const sin = Math.sin(-t.rotation);
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+  const hw = Math.abs((layer.referenceWidth || 400) * t.scaleX) / 2;
+  const hh = Math.abs((layer.referenceHeight || 400) * t.scaleY) / 2;
+  return Math.abs(lx) <= hw && Math.abs(ly) <= hh;
 }
 
 export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const [imageTick, setImageTick] = useState(0);
   const [canvasSize, setCanvasSize] = useState({ width: 960, height: 640 });
   const [spacePressed, setSpacePressed] = useState(false);
   const [cursorStagePt, setCursorStagePt] = useState<StagePoint | null>(null);
 
-  // Active pointer tracking for multi-touch pinch zoom (Bug Fix #3)
+  useMultiTouchUndoRedo(containerRef, viewModel.undo, viewModel.redo);
+
   const activePointersRef = useRef<Map<number, StagePoint>>(new Map());
   const isMultiTouchRef = useRef<boolean>(false);
   const pinchStateRef = useRef<{ dist: number; mid: StagePoint } | null>(null);
 
-  // Single-pointer interaction refs
   const dragModeRef = useRef<DragMode>('NONE');
   const lastScreenPtRef = useRef<StagePoint | null>(null);
   const lastStagePtRef = useRef<StagePoint | null>(null);
@@ -83,10 +102,25 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
   const eraserSnapshotTakenRef = useRef<boolean>(false);
   const selectionSnapshotRef = useRef<Character | null>(null);
   const selectionMovedRef = useRef<boolean>(false);
+  const refStartDistRef = useRef<number>(1);
+  const refStartScaleRef = useRef<{ x: number; y: number }>({ x: 1, y: 1 });
+  const refSnapshotTakenRef = useRef<boolean>(false);
   const zoomDragMovedRef = useRef<boolean>(false);
   const zoomPivotRef = useRef<StagePoint | null>(null);
 
-  // Track canvas container size
+  // Preload reference images so they paint immediately once decoded
+  useEffect(() => {
+    for (const layer of viewModel.character.layers) {
+      if (layer.kind !== 'reference' || !layer.referenceImageDataUrl) continue;
+      if (!imageCacheRef.current.has(layer.referenceImageDataUrl)) {
+        const img = new Image();
+        img.onload = () => setImageTick((t) => t + 1);
+        img.src = layer.referenceImageDataUrl;
+        imageCacheRef.current.set(layer.referenceImageDataUrl, img);
+      }
+    }
+  }, [viewModel.character.layers]);
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -102,7 +136,6 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     return () => ro.disconnect();
   }, []);
 
-  // Spacebar temporary pan + Delete/Undo shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -117,11 +150,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
         setSpacePressed(true);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        if (e.shiftKey) {
-          viewModel.redo();
-        } else {
-          viewModel.undo();
-        }
+        if (e.shiftKey) viewModel.redo();
+        else viewModel.undo();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         viewModel.redo();
@@ -145,15 +175,11 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
           z: 'ZOOM',
         };
         const mapped = keyMap[e.key.toLowerCase()];
-        if (mapped) {
-          viewModel.setActiveTool(mapped);
-        }
+        if (mapped) viewModel.setActiveTool(mapped);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
-        setSpacePressed(false);
-      }
+      if (e.code === 'Space') setSpacePressed(false);
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -176,7 +202,9 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     [canvasSize.height, canvasSize.width, viewModel]
   );
 
-  const getLocalCoords = (e: React.PointerEvent<HTMLCanvasElement> | React.WheelEvent<HTMLCanvasElement>): StagePoint => {
+  const getLocalCoords = (
+    e: React.PointerEvent<HTMLCanvasElement> | React.WheelEvent<HTMLCanvasElement>
+  ): StagePoint => {
     const rect = e.currentTarget.getBoundingClientRect();
     return {
       x: e.clientX - rect.left,
@@ -184,7 +212,6 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     };
   };
 
-  // Render stage & vector overlays
   const renderCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -202,11 +229,10 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Studio surround
-    ctx.fillStyle = '#141619';
+    // Dark studio surround
+    ctx.fillStyle = '#111214';
     ctx.fillRect(0, 0, canvasSize.width, canvasSize.height);
 
-    // Subtle studio dot grid in surround
     const { character, zoom, panOffset, selection, activeTool, activeLayerId, activeColor, brushSize } =
       viewModel;
     const cx = canvasSize.width / 2 + panOffset.x;
@@ -217,56 +243,25 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     ctx.scale(zoom, zoom);
     ctx.translate(-character.width / 2, -character.height / 2);
 
-    // Artboard shadow + crisp stage background
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-    ctx.shadowBlur = 24 / zoom;
+    // Artboard shadow + stage paper
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 28 / zoom;
     ctx.shadowOffsetY = 8 / zoom;
     ctx.fillStyle = character.backgroundColor;
     ctx.fillRect(0, 0, character.width, character.height);
     ctx.shadowColor = 'transparent';
 
-    // Artboard subtle border
-    ctx.strokeStyle = '#333942';
+    ctx.strokeStyle = '#2D3138';
     ctx.lineWidth = 1.5 / zoom;
     ctx.strokeRect(0, 0, character.width, character.height);
 
-    // Render layers bottom-to-top (array index 0 is top layer in Layers Panel, so iterate backwards)
-    for (let lIdx = character.layers.length - 1; lIdx >= 0; lIdx--) {
-      const layer = character.layers[lIdx];
-      if (!layer.visible) continue;
-
-      ctx.save();
-      ctx.globalAlpha = layer.opacity;
-
-      for (const stroke of layer.strokes) {
-        if (stroke.points.length === 0) continue;
-
-        if (stroke.points.length === 1) {
-          const pt = stroke.points[0];
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, Math.max(2.5, stroke.strokeWidth / 2), 0, Math.PI * 2);
-          ctx.fillStyle = stroke.color;
-          ctx.fill();
-        } else {
-          const isSmooth =
-            stroke.shapeKind !== 'rectangle' && stroke.shapeKind !== 'line';
-          traceStrokePath(ctx, stroke.points, stroke.closed, isSmooth);
-
-          if (stroke.fillColor) {
-            ctx.fillStyle = stroke.fillColor;
-            ctx.fill();
-          }
-
-          ctx.strokeStyle = stroke.color;
-          ctx.lineWidth = stroke.strokeWidth;
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          ctx.stroke();
-        }
-      }
-
-      ctx.restore();
-    }
+    // Shared Moho renderer: noisy outlines, extra lines, reference images
+    renderCharacterLayers(ctx, {
+      layers: character.layers,
+      frame: 0,
+      includeReferences: true,
+      imageCache: imageCacheRef.current,
+    });
 
     // Live in-progress PEN stroke preview
     if (dragModeRef.current === 'PEN' && liveStrokePtsRef.current.length > 0) {
@@ -293,11 +288,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     }
 
     // Live in-progress SHAPE preview
-    if (
-      dragModeRef.current === 'SHAPE' &&
-      shapeStartRef.current &&
-      shapeCurrentRef.current
-    ) {
+    if (dragModeRef.current === 'SHAPE' && shapeStartRef.current && shapeCurrentRef.current) {
       const start = shapeStartRef.current;
       const end = shapeCurrentRef.current;
       let previewPts: VectorPoint[] = [];
@@ -313,12 +304,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
       if (previewPts.length > 0) {
         ctx.save();
-        traceStrokePath(
-          ctx,
-          previewPts,
-          closed,
-          viewModel.activeShape === 'CIRCLE'
-        );
+        traceSmoothStrokePath(ctx, previewPts, closed, viewModel.activeShape === 'CIRCLE');
         if (viewModel.shapeFillEnabled && closed) {
           ctx.fillStyle = activeColor;
           ctx.globalAlpha = 0.6;
@@ -334,60 +320,91 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       }
     }
 
-    // Draw vector control point guides when SELECT or ADD_POINT tool is active
-    if (activeTool === 'SELECT' || activeTool === 'ADD_POINT') {
-      const activeLayer = character.layers.find((l) => l.id === activeLayerId);
-      const layersToShowHandles = activeLayer && activeLayer.visible ? [activeLayer] : [];
+    // Active layer overlays (Moho cyan square control points OR Reference Transform Box)
+    const activeLayer = character.layers.find((l) => l.id === activeLayerId);
 
-      for (const layer of layersToShowHandles) {
-        for (const stroke of layer.strokes) {
-          const isStrokeSelected =
-            selection?.layerId === layer.id && selection?.strokeId === stroke.id;
+    if (activeTool === 'SELECT' && activeLayer?.kind === 'reference' && activeLayer.visible && !activeLayer.locked) {
+      const box = getReferenceCorners(activeLayer);
+      if (box) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(box.corners[0].x, box.corners[0].y);
+        for (let i = 1; i < 4; i++) ctx.lineTo(box.corners[i].x, box.corners[i].y);
+        ctx.closePath();
+        ctx.strokeStyle = '#22D3EE';
+        ctx.lineWidth = 2 / zoom;
+        ctx.setLineDash([6 / zoom, 4 / zoom]);
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-          if (isStrokeSelected && stroke.points.length >= 2) {
-            // Subtle selection skeleton path
+        // Line to rotate handle
+        const topMid = {
+          x: (box.corners[0].x + box.corners[1].x) / 2,
+          y: (box.corners[0].y + box.corners[1].y) / 2,
+        };
+        ctx.beginPath();
+        ctx.moveTo(topMid.x, topMid.y);
+        ctx.lineTo(box.rotateHandle.x, box.rotateHandle.y);
+        ctx.stroke();
+
+        // Corner resize handles
+        for (const c of box.corners) {
+          const hs = 9 / zoom;
+          ctx.fillStyle = '#0B1114';
+          ctx.fillRect(c.x - hs / 2, c.y - hs / 2, hs, hs);
+          ctx.strokeStyle = '#22D3EE';
+          ctx.lineWidth = 2 / zoom;
+          ctx.strokeRect(c.x - hs / 2, c.y - hs / 2, hs, hs);
+        }
+
+        // Rotate handle circle
+        ctx.beginPath();
+        ctx.arc(box.rotateHandle.x, box.rotateHandle.y, 6.5 / zoom, 0, Math.PI * 2);
+        ctx.fillStyle = '#22D3EE';
+        ctx.fill();
+        ctx.strokeStyle = '#0B1114';
+        ctx.lineWidth = 1.5 / zoom;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if ((activeTool === 'SELECT' || activeTool === 'ADD_POINT') && activeLayer && activeLayer.visible && activeLayer.kind !== 'reference') {
+      for (const stroke of activeLayer.strokes) {
+        const isStrokeSelected =
+          selection?.layerId === activeLayer.id && selection?.strokeId === stroke.id;
+
+        if (isStrokeSelected && stroke.points.length >= 2) {
+          ctx.save();
+          const isSmooth = stroke.shapeKind !== 'rectangle' && stroke.shapeKind !== 'line';
+          traceSmoothStrokePath(ctx, stroke.points, stroke.closed, isSmooth);
+          ctx.strokeStyle = '#22D3EE';
+          ctx.lineWidth = 1.5 / zoom;
+          ctx.setLineDash([5 / zoom, 4 / zoom]);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (isStrokeSelected || activeTool === 'ADD_POINT') {
+          for (const pt of stroke.points) {
+            const isPointSelected = isStrokeSelected && selection?.pointId === pt.id;
+            const s = (isPointSelected ? 8.5 : 6.5) / zoom;
             ctx.save();
-            const isSmooth =
-              stroke.shapeKind !== 'rectangle' && stroke.shapeKind !== 'line';
-            traceStrokePath(ctx, stroke.points, stroke.closed, isSmooth);
-            ctx.strokeStyle = '#3B82F6';
-            ctx.lineWidth = 1.5 / zoom;
-            ctx.setLineDash([5 / zoom, 4 / zoom]);
-            ctx.stroke();
+            ctx.fillStyle = isPointSelected ? '#22D3EE' : '#0B1114';
+            ctx.fillRect(pt.x - s / 2, pt.y - s / 2, s, s);
+            ctx.lineWidth = 1.6 / zoom;
+            ctx.strokeStyle = isPointSelected ? '#FFFFFF' : '#22D3EE';
+            ctx.strokeRect(pt.x - s / 2, pt.y - s / 2, s, s);
             ctx.restore();
-          }
-
-          // Render point handles on selected stroke OR all points when ADD_POINT is active
-          if (isStrokeSelected || activeTool === 'ADD_POINT') {
-            for (const pt of stroke.points) {
-              const isPointSelected = isStrokeSelected && selection?.pointId === pt.id;
-              const radius = (isPointSelected ? 6.5 : 4.5) / zoom;
-              ctx.save();
-              ctx.beginPath();
-              ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
-              ctx.fillStyle = isPointSelected ? '#3B82F6' : '#FFFFFF';
-              ctx.fill();
-              ctx.lineWidth = 2 / zoom;
-              ctx.strokeStyle = isPointSelected ? '#FFFFFF' : '#3B82F6';
-              ctx.stroke();
-              ctx.restore();
-            }
           }
         }
       }
     }
 
-    // Eraser brush cursor ring
     if (activeTool === 'ERASER' && cursorStagePt) {
       ctx.save();
       ctx.beginPath();
-      ctx.arc(
-        cursorStagePt.x,
-        cursorStagePt.y,
-        Math.max(8, brushSize * 1.4),
-        0,
-        Math.PI * 2
-      );
+      ctx.arc(cursorStagePt.x, cursorStagePt.y, Math.max(8, brushSize * 1.4), 0, Math.PI * 2);
       ctx.strokeStyle = '#EF4444';
       ctx.lineWidth = 1.5 / zoom;
       ctx.setLineDash([4 / zoom, 3 / zoom]);
@@ -397,7 +414,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
     ctx.restore();
     ctx.restore();
-  }, [canvasSize.height, canvasSize.width, cursorStagePt, viewModel]);
+  }, [canvasSize.height, canvasSize.width, cursorStagePt, imageTick, viewModel]);
 
   useEffect(() => {
     renderCanvas();
@@ -411,45 +428,36 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     eraserSnapshotTakenRef.current = false;
     selectionSnapshotRef.current = null;
     selectionMovedRef.current = false;
+    refSnapshotTakenRef.current = false;
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    const canvas = e.currentTarget;
-    canvas.setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture(e.pointerId);
 
     const localPt = getLocalCoords(e);
     activePointersRef.current.set(e.pointerId, localPt);
 
-    // BUG FIX #3: 2-finger pinch zoom detection
     if (activePointersRef.current.size >= 2) {
       isMultiTouchRef.current = true;
       cancelInProgressSingleGesture();
-
       const pts = Array.from(activePointersRef.current.values());
-      const p1 = pts[0];
-      const p2 = pts[1];
       pinchStateRef.current = {
-        dist: distanceBetween(p1, p2),
-        mid: { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
+        dist: distanceBetween(pts[0], pts[1]),
+        mid: { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 },
       };
       renderCanvas();
       return;
     }
 
-    // Wait if finishing a multi-touch gesture
-    if (isMultiTouchRef.current) {
-      return;
-    }
+    if (isMultiTouchRef.current) return;
 
     const stagePt = screenToStage(localPt.x, localPt.y);
     lastScreenPtRef.current = localPt;
     lastStagePtRef.current = stagePt;
     setCursorStagePt(stagePt);
 
-    // Middle mouse button or Spacebar always pans
     if (e.button === 1 || spacePressed || viewModel.activeTool === 'HAND') {
-      // BUG FIX #4: 1 finger / 1 pointer with Hand tool pans canvas
       dragModeRef.current = 'PAN';
       return;
     }
@@ -458,25 +466,47 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
     if (tool === 'PEN') {
       dragModeRef.current = 'PEN';
-      liveStrokePtsRef.current = [
-        { id: generateId('pt'), x: stagePt.x, y: stagePt.y },
-      ];
+      liveStrokePtsRef.current = [{ id: generateId('pt'), x: stagePt.x, y: stagePt.y }];
       renderCanvas();
     } else if (tool === 'ERASER') {
       dragModeRef.current = 'ERASER';
       eraserSnapshotTakenRef.current = false;
-      const radius = Math.max(8, viewModel.brushSize * 1.4);
-      const hit = viewModel.eraseAt(stagePt, radius, true);
-      if (hit) {
-        eraserSnapshotTakenRef.current = true;
-      }
+      const hit = viewModel.eraseAt(stagePt, Math.max(8, viewModel.brushSize * 1.4), true);
+      if (hit) eraserSnapshotTakenRef.current = true;
     } else if (tool === 'FILL') {
       viewModel.fillAt(stagePt);
     } else if (tool === 'ADD_POINT') {
-      // BUG FIX #2: Tapping ANYWHERE adds a point via viewModel.addPoint(currentStagePt)
       viewModel.addPoint(stagePt);
     } else if (tool === 'SELECT') {
-      // BUG FIX #1: Tapping a point/stroke selects it; dragging moves it
+      // Check unlocked active reference layer gizmo first
+      const activeLayer = viewModel.character.layers.find((l) => l.id === viewModel.activeLayerId);
+      if (activeLayer?.kind === 'reference' && activeLayer.visible && !activeLayer.locked && activeLayer.referenceTransform) {
+        const box = getReferenceCorners(activeLayer);
+        if (box) {
+          const hitTol = 18 / Math.max(0.25, viewModel.zoom);
+          if (distanceBetween(stagePt, box.rotateHandle) <= hitTol) {
+            dragModeRef.current = 'REF_ROTATE';
+            refSnapshotTakenRef.current = false;
+            return;
+          }
+          if (box.corners.some((c) => distanceBetween(stagePt, c) <= hitTol)) {
+            dragModeRef.current = 'REF_RESIZE';
+            refStartDistRef.current = Math.max(10, distanceBetween(stagePt, box.center));
+            refStartScaleRef.current = {
+              x: activeLayer.referenceTransform.scaleX,
+              y: activeLayer.referenceTransform.scaleY,
+            };
+            refSnapshotTakenRef.current = false;
+            return;
+          }
+          if (pointInReferenceBox(stagePt, activeLayer)) {
+            dragModeRef.current = 'REF_MOVE';
+            refSnapshotTakenRef.current = false;
+            return;
+          }
+        }
+      }
+
       const hit = viewModel.selectAt(stagePt);
       if (hit) {
         dragModeRef.current = 'SELECT_MOVE';
@@ -509,68 +539,83 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       activePointersRef.current.set(e.pointerId, localPt);
     }
 
-    // BUG FIX #3: Smooth 2-finger pinch zoom + 2-finger pan
     if (activePointersRef.current.size >= 2) {
       const pts = Array.from(activePointersRef.current.values());
-      const p1 = pts[0];
-      const p2 = pts[1];
-      const newDist = distanceBetween(p1, p2);
-      const newMid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+      const newDist = distanceBetween(pts[0], pts[1]);
+      const newMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
 
       if (pinchStateRef.current && pinchStateRef.current.dist > 4 && newDist > 4) {
         const factor = newDist / pinchStateRef.current.dist;
-        const midDx = newMid.x - pinchStateRef.current.mid.x;
-        const midDy = newMid.y - pinchStateRef.current.mid.y;
-
-        // First shift panOffset by 2-finger midpoint pan, then zoom around midpoint
         viewModel.setPanOffset((prev) => ({
-          x: prev.x + midDx,
-          y: prev.y + midDy,
+          x: prev.x + (newMid.x - pinchStateRef.current!.mid.x),
+          y: prev.y + (newMid.y - pinchStateRef.current!.mid.y),
         }));
         viewModel.zoomByFactor(factor, {
           x: newMid.x - canvasSize.width / 2,
           y: newMid.y - canvasSize.height / 2,
         });
       }
-
       pinchStateRef.current = { dist: newDist, mid: newMid };
       return;
     }
 
     const stagePt = screenToStage(localPt.x, localPt.y);
     setCursorStagePt(stagePt);
-
-    if (isMultiTouchRef.current || dragModeRef.current === 'NONE') {
-      return;
-    }
+    if (isMultiTouchRef.current || dragModeRef.current === 'NONE') return;
 
     const mode = dragModeRef.current;
 
     if (mode === 'PAN') {
       const prev = lastScreenPtRef.current ?? localPt;
-      const dx = localPt.x - prev.x;
-      const dy = localPt.y - prev.y;
-      viewModel.setPanOffset((p) => ({ x: p.x + dx, y: p.y + dy }));
+      viewModel.setPanOffset((p) => ({ x: p.x + localPt.x - prev.x, y: p.y + localPt.y - prev.y }));
       lastScreenPtRef.current = localPt;
-      return;
-    }
-
-    if (mode === 'PEN') {
+    } else if (mode === 'PEN') {
       const pts = liveStrokePtsRef.current;
       const last = pts[pts.length - 1];
-      const minSpacing = Math.max(5, 8 / viewModel.zoom);
-      if (!last || distanceBetween(last, stagePt) >= minSpacing) {
-        liveStrokePtsRef.current = [
-          ...pts,
-          { id: generateId('pt'), x: stagePt.x, y: stagePt.y },
-        ];
+      if (!last || distanceBetween(last, stagePt) >= Math.max(5, 8 / viewModel.zoom)) {
+        liveStrokePtsRef.current = [...pts, { id: generateId('pt'), x: stagePt.x, y: stagePt.y }];
         renderCanvas();
       }
     } else if (mode === 'ERASER') {
-      const radius = Math.max(8, viewModel.brushSize * 1.4);
-      const hit = viewModel.eraseAt(stagePt, radius, !eraserSnapshotTakenRef.current);
-      if (hit) {
-        eraserSnapshotTakenRef.current = true;
+      const hit = viewModel.eraseAt(stagePt, Math.max(8, viewModel.brushSize * 1.4), !eraserSnapshotTakenRef.current);
+      if (hit) eraserSnapshotTakenRef.current = true;
+    } else if (mode === 'REF_MOVE') {
+      const activeLayer = viewModel.character.layers.find((l) => l.id === viewModel.activeLayerId);
+      const prev = lastStagePtRef.current ?? stagePt;
+      if (activeLayer?.referenceTransform) {
+        if (!refSnapshotTakenRef.current) {
+          viewModel.pushUndoSnapshot(undefined, 'Move Reference');
+          refSnapshotTakenRef.current = true;
+        }
+        viewModel.updateReferenceTransform(activeLayer.id, {
+          x: activeLayer.referenceTransform.x + (stagePt.x - prev.x),
+          y: activeLayer.referenceTransform.y + (stagePt.y - prev.y),
+        });
+      }
+      lastStagePtRef.current = stagePt;
+    } else if (mode === 'REF_RESIZE') {
+      const activeLayer = viewModel.character.layers.find((l) => l.id === viewModel.activeLayerId);
+      if (activeLayer?.referenceTransform) {
+        if (!refSnapshotTakenRef.current) {
+          viewModel.pushUndoSnapshot(undefined, 'Resize Reference');
+          refSnapshotTakenRef.current = true;
+        }
+        const dist = Math.max(10, distanceBetween(stagePt, { x: activeLayer.referenceTransform.x, y: activeLayer.referenceTransform.y }));
+        const ratio = dist / refStartDistRef.current;
+        viewModel.updateReferenceTransform(activeLayer.id, {
+          scaleX: Math.max(0.1, Math.min(6, refStartScaleRef.current.x * ratio)),
+          scaleY: Math.max(0.1, Math.min(6, refStartScaleRef.current.y * ratio)),
+        });
+      }
+    } else if (mode === 'REF_ROTATE') {
+      const activeLayer = viewModel.character.layers.find((l) => l.id === viewModel.activeLayerId);
+      if (activeLayer?.referenceTransform) {
+        if (!refSnapshotTakenRef.current) {
+          viewModel.pushUndoSnapshot(undefined, 'Rotate Reference');
+          refSnapshotTakenRef.current = true;
+        }
+        const angle = Math.atan2(stagePt.y - activeLayer.referenceTransform.y, stagePt.x - activeLayer.referenceTransform.x) + Math.PI / 2;
+        viewModel.updateReferenceTransform(activeLayer.id, { rotation: angle });
       }
     } else if (mode === 'SELECT_MOVE') {
       const prevStage = lastStagePtRef.current ?? stagePt;
@@ -578,7 +623,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       const dy = stagePt.y - prevStage.y;
       if (Math.hypot(dx, dy) > 0.01) {
         if (!selectionMovedRef.current && selectionSnapshotRef.current) {
-          viewModel.pushUndoSnapshot(selectionSnapshotRef.current);
+          viewModel.pushUndoSnapshot(selectionSnapshotRef.current, 'Move Vector');
           selectionMovedRef.current = true;
         }
         if (viewModel.selection?.pointId) {
@@ -598,8 +643,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       const delta = localPt.x - prev.x - (localPt.y - prev.y) * 0.5;
       if (Math.abs(delta) > 1.5) {
         zoomDragMovedRef.current = true;
-        const factor = Math.exp(delta * 0.01);
-        viewModel.zoomByFactor(factor, zoomPivotRef.current ?? undefined);
+        viewModel.zoomByFactor(Math.exp(delta * 0.01), zoomPivotRef.current ?? undefined);
       }
       lastScreenPtRef.current = localPt;
     }
@@ -607,12 +651,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
   const cleanupPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) pinchStateRef.current = null;
 
-    if (activePointersRef.current.size < 2) {
-      pinchStateRef.current = null;
-    }
-
-    // BUG FIX #3: Reset isMultiTouch reliably on pointer-up when fingers lift
     if (activePointersRef.current.size === 0) {
       if (isMultiTouchRef.current) {
         isMultiTouchRef.current = false;
@@ -620,21 +660,15 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
         renderCanvas();
         return;
       }
-    } else {
-      // Still another finger down from pinch; wait until all lift
-      if (isMultiTouchRef.current) {
-        return;
-      }
+    } else if (isMultiTouchRef.current) {
+      return;
     }
 
     const mode = dragModeRef.current;
     if (mode === 'PEN') {
       const rawPts = liveStrokePtsRef.current;
       if (rawPts.length > 0) {
-        const simplifiedPts = simplifyVectorPoints(
-          rawPts,
-          Math.max(7, viewModel.brushSize * 0.75)
-        );
+        const simplifiedPts = simplifyVectorPoints(rawPts, Math.max(7, viewModel.brushSize * 0.75));
         viewModel.addStroke({
           points: simplifiedPts,
           color: viewModel.activeColor,
@@ -653,31 +687,24 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       shapeCurrentRef.current = null;
     } else if (mode === 'ZOOM_DRAG' && !zoomDragMovedRef.current) {
       const localPt = getLocalCoords(e);
-      const pivot = {
+      viewModel.zoomByFactor(e.altKey ? 0.78 : 1.28, {
         x: localPt.x - canvasSize.width / 2,
         y: localPt.y - canvasSize.height / 2,
-      };
-      viewModel.zoomByFactor(e.altKey ? 0.78 : 1.28, pivot);
+      });
     }
 
-    dragModeRef.current = 'NONE';
+    cancelInProgressSingleGesture();
     lastScreenPtRef.current = null;
     lastStagePtRef.current = null;
-    eraserSnapshotTakenRef.current = false;
-    selectionSnapshotRef.current = null;
-    selectionMovedRef.current = false;
     zoomDragMovedRef.current = false;
     zoomPivotRef.current = null;
     renderCanvas();
   };
 
-  // Mouse wheel / trackpad zoom
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     const localPt = getLocalCoords(e);
-    if (e.ctrlKey || e.metaKey || viewModel.activeTool === 'ZOOM' || Math.abs(e.deltaY) > 0) {
-      // Smooth zoom with wheel around cursor
-      const factor = Math.exp(-e.deltaY * 0.0018);
-      viewModel.zoomByFactor(factor, {
+    if (Math.abs(e.deltaY) > 0) {
+      viewModel.zoomByFactor(Math.exp(-e.deltaY * 0.0018), {
         x: localPt.x - canvasSize.width / 2,
         y: localPt.y - canvasSize.height / 2,
       });
@@ -688,14 +715,13 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     if (spacePressed || viewModel.activeTool === 'HAND') return 'cursor-grab active:cursor-grabbing';
     if (viewModel.activeTool === 'ZOOM') return 'cursor-zoom-in';
     if (viewModel.activeTool === 'SELECT') return 'cursor-default';
-    if (viewModel.activeTool === 'EYEDROPPER') return 'cursor-crosshair';
     return 'cursor-crosshair';
   };
 
   return (
     <div
       ref={containerRef}
-      className="relative flex-1 h-full w-full overflow-hidden bg-[#141619] select-none"
+      className="relative flex-1 h-full w-full overflow-hidden bg-[#111214] select-none"
     >
       <canvas
         ref={canvasRef}
@@ -710,9 +736,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
         className={`block w-full h-full touch-none ${getCursorClass()}`}
       />
 
-      {/* Minimal unobtrusive bottom-left stage coordinates & fit button */}
-      <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-3 text-xs text-[#9CA3AF]">
-        <span className="font-mono-tabular bg-[#1C1F24]/90 border border-[#2A2E36] rounded-md px-2.5 py-1">
+      <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-2 text-[11px] text-[#9CA3AF]">
+        <span className="font-mono-tabular bg-[#1C1E22]/90 border border-[#2D3138] rounded-md px-2.5 py-1">
           {cursorStagePt
             ? `${Math.round(cursorStagePt.x)}, ${Math.round(cursorStagePt.y)} px`
             : `${viewModel.character.width} × ${viewModel.character.height}`}

@@ -26,7 +26,7 @@ export const AnimateToolRail: React.FC<AnimateToolRailProps> = ({
   return (
     <aside
       aria-label="Animation Tools"
-      className="w-16 shrink-0 bg-[#1C1F24] border-r border-[#2A2E36] py-3 px-2 flex flex-col items-center gap-1.5"
+      className="w-15 sm:w-16 shrink-0 bg-[#15171A] border-r border-[#2D3138] py-2 px-1.5 flex flex-col items-center gap-1"
     >
       {ANIMATE_TOOLS.map((item) => {
         const Icon = item.icon;
@@ -41,8 +41,8 @@ export const AnimateToolRail: React.FC<AnimateToolRailProps> = ({
             aria-pressed={isActive}
             className={`w-12 min-h-[44px] py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors shrink-0 ${
               isActive
-                ? 'bg-[#3B82F6] text-white'
-                : 'text-[#9CA3AF] hover:text-white hover:bg-[#252930]'
+                ? 'bg-[#22D3EE] text-[#0B1114] font-semibold'
+                : 'text-[#9CA3AF] hover:text-white hover:bg-[#25282E]'
             }`}
           >
             <Icon className="w-4 h-4 shrink-0" />

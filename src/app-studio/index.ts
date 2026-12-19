@@ -1,0 +1,1 @@
+export { MohoStudioApp } from './MohoStudioApp';

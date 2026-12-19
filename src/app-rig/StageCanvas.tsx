@@ -5,12 +5,12 @@ import {
   BoneHierarchy,
   Character,
   StagePoint,
-  SwitchGroupHelper,
-  VectorPoint,
   distanceBetween,
   getBonePolygonPoints,
   getBoneTip,
+  renderCharacterLayers,
 } from '../shared-core';
+import { useMultiTouchUndoRedo } from '../components/useMultiTouchUndoRedo';
 import { RigViewModel } from './useRigViewModel';
 
 interface StageCanvasProps {
@@ -29,47 +29,28 @@ type DragMode =
   | 'PAN'
   | 'ZOOM_DRAG';
 
-function traceStrokePath(
-  ctx: CanvasRenderingContext2D,
-  points: VectorPoint[],
-  closed: boolean,
-  smooth: boolean
-) {
-  if (points.length === 0) return;
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-
-  if (!smooth || points.length < 3) {
-    for (let i = 1; i < points.length; i++) {
-      ctx.lineTo(points[i].x, points[i].y);
-    }
-    if (closed) ctx.closePath();
-    return;
-  }
-
-  const n = points.length;
-  const segCount = closed ? n : n - 1;
-  for (let i = 0; i < segCount; i++) {
-    const p0 = points[closed ? (i - 1 + n) % n : Math.max(0, i - 1)];
-    const p1 = points[i];
-    const p2 = points[(i + 1) % n];
-    const p3 = points[closed ? (i + 2) % n : Math.min(n - 1, i + 2)];
-
-    const c1x = p1.x + (p2.x - p0.x) / 6;
-    const c1y = p1.y + (p2.y - p0.y) / 6;
-    const c2x = p2.x - (p3.x - p1.x) / 6;
-    const c2y = p2.y - (p3.y - p1.y) / 6;
-    ctx.bezierCurveTo(c1x, c1y, c2x, c2y, p2.x, p2.y);
-  }
-  if (closed) ctx.closePath();
-}
-
 export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const [imageTick, setImageTick] = useState(0);
   const [canvasSize, setCanvasSize] = useState({ width: 960, height: 640 });
   const [spacePressed, setSpacePressed] = useState(false);
   const [cursorStagePt, setCursorStagePt] = useState<StagePoint | null>(null);
+
+  useMultiTouchUndoRedo(containerRef, viewModel.undo, viewModel.redo);
+
+  useEffect(() => {
+    for (const layer of viewModel.character.layers) {
+      if (layer.kind !== 'reference' || !layer.referenceImageDataUrl) continue;
+      if (!imageCacheRef.current.has(layer.referenceImageDataUrl)) {
+        const img = new Image();
+        img.onload = () => setImageTick((t) => t + 1);
+        img.src = layer.referenceImageDataUrl;
+        imageCacheRef.current.set(layer.referenceImageDataUrl, img);
+      }
+    }
+  }, [viewModel.character.layers]);
 
   // Multi-touch pinch zoom state (BUG FIX #5: resets cleanly on pointer-up)
   const activePointersRef = useRef<Map<number, StagePoint>>(new Map());
@@ -339,45 +320,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
     ctx.lineWidth = 1.5 / zoom;
     ctx.strokeRect(0, 0, character.width, character.height);
 
-    // 1. Render Character Drawing Layers (respecting Switch Group active layer)
-    const { controlledLayerIds, activeLayerIds } =
-      SwitchGroupHelper.getSwitchVisibility(viewModel.switchGroups);
-
-    for (let lIdx = character.layers.length - 1; lIdx >= 0; lIdx--) {
-      const layer = character.layers[lIdx];
-      if (!layer.visible) continue;
-      if (controlledLayerIds.has(layer.id) && !activeLayerIds.has(layer.id)) {
-        continue;
-      }
-
-      ctx.save();
-      ctx.globalAlpha = layer.opacity;
-      for (const stroke of layer.strokes) {
-        if (stroke.points.length === 0) continue;
-
-        if (stroke.points.length === 1) {
-          const pt = stroke.points[0];
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, Math.max(2.5, stroke.strokeWidth / 2), 0, Math.PI * 2);
-          ctx.fillStyle = stroke.color;
-          ctx.fill();
-        } else {
-          const isSmooth =
-            stroke.shapeKind !== 'rectangle' && stroke.shapeKind !== 'line';
-          traceStrokePath(ctx, stroke.points, stroke.closed, isSmooth);
-          if (stroke.fillColor) {
-            ctx.fillStyle = stroke.fillColor;
-            ctx.fill();
-          }
-          ctx.strokeStyle = stroke.color;
-          ctx.lineWidth = stroke.strokeWidth;
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
+    // 1. Shared Moho Character Renderer (supports noisy outlines, switch visibility, reference images)
+    renderCharacterLayers(ctx, {
+      layers: character.layers,
+      switchGroups: viewModel.switchGroups,
+      frame: 0,
+      includeReferences: true,
+      imageCache: imageCacheRef.current,
+    });
 
     // 2. Render Vector Points & Bindings when BIND_POINTS / UNBIND or a bone is selected
     const showPoints =
@@ -505,7 +455,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
 
     ctx.restore();
     ctx.restore();
-  }, [canvasSize.height, canvasSize.width, viewModel]);
+  }, [canvasSize.height, canvasSize.width, imageTick, viewModel]);
 
   useEffect(() => {
     renderCanvas();
@@ -688,7 +638,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       const dy = stagePt.y - prevStage.y;
       if (Math.hypot(dx, dy) > 0.01) {
         if (!dragMovedRef.current && dragSnapshotRef.current) {
-          viewModel.pushUndoSnapshot(dragSnapshotRef.current);
+          viewModel.pushUndoSnapshot(dragSnapshotRef.current, 'Bone Moved');
           dragMovedRef.current = true;
         }
         viewModel.moveBoneBy(activeBoneIdRef.current, dx, dy);
@@ -696,7 +646,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({ viewModel }) => {
       lastStagePtRef.current = stagePt;
     } else if (mode === 'ROTATE_BONE_TIP' && activeBoneIdRef.current) {
       if (!dragMovedRef.current && dragSnapshotRef.current) {
-        viewModel.pushUndoSnapshot(dragSnapshotRef.current);
+        viewModel.pushUndoSnapshot(dragSnapshotRef.current, 'Bone Rotated');
         dragMovedRef.current = true;
       }
       viewModel.rotateBoneTipTo(activeBoneIdRef.current, stagePt);

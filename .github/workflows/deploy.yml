@@ -17,6 +17,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: 'npm'
       - run: npm install --legacy-peer-deps
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
@@ -40,18 +41,40 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: 'npm'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
       - run: npm install --legacy-peer-deps
       - run: npm run build
       - run: npx cap sync android
-      - name: Build Debug APK
+      - name: Build Debug APK with Retry (mitigate Maven 429)
         run: |
           chmod +x android/gradlew
-          cd android && ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ../MOHO.apk
+          cd android
+          for attempt in 1 2 3; do
+            echo "Gradle assembleDebug attempt $attempt/3..."
+            if ./gradlew assembleDebug --no-daemon --stacktrace; then
+              cp app/build/outputs/apk/debug/app-debug.apk ../MOHO.apk
+              exit 0
+            fi
+            if [ $attempt -lt 3 ]; then
+              wait_sec=$((attempt * 20))
+              echo "Build failed (possible Maven 429 rate limit). Retrying in ${wait_sec}s..."
+              sleep $wait_sec
+            fi
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: MOHO.apk

@@ -1,5 +1,5 @@
-import { Character, Layer, VectorPoint, VectorStroke, generateId } from './models';
-import { BindPoints, Bone, DEFAULT_BONE_COLOR } from './rigModels';
+import { Character, DEFAULT_VECTOR_SETTINGS, Layer, VectorPoint, VectorStroke, generateId } from './models';
+import { BindPoints, Bone, DEFAULT_BONE_COLOR, createBoneFromEndpoints } from './rigModels';
 import {
   AudioTrack,
   BoneKeyframe,
@@ -21,7 +21,463 @@ export interface MohoFileDocument {
   boneKeyframes?: BoneKeyframe[];
 }
 
+function makePts(coords: Array<[number, number]>): VectorPoint[] {
+  return coords.map(([x, y]) => ({ id: generateId('pt'), x, y }));
+}
+
+/**
+ * Creates a vibrant, rigged starter dragon ("Kodo") inspired by Moho Pro,
+ * complete with connected teal bone hierarchy, Mouth Switch Group (Closed/A/E/I/O/U),
+ * and bound vector layers so users can draw, rig, and animate immediately on load.
+ */
+export function createStarterDragonCharacter(): Character {
+  const now = new Date().toISOString();
+
+  // Connected teal bone hierarchy: Body -> Neck -> Head -> Jaw (matching Screenshot 2)
+  const bBody = createBoneFromEndpoints(
+    'bone_body', 'Body',
+    { x: 280, y: 780 }, { x: 265, y: 505 },
+    null, '#22D3EE', 125
+  );
+  const bNeck = createBoneFromEndpoints(
+    'bone_neck', 'Neck',
+    { x: 265, y: 505 }, { x: 375, y: 265 },
+    bBody.id, '#22D3EE', 115
+  );
+  const bHead = createBoneFromEndpoints(
+    'bone_head', 'Head',
+    { x: 375, y: 265 }, { x: 645, y: 390 },
+    bNeck.id, '#22D3EE', 120
+  );
+  const bJaw = createBoneFromEndpoints(
+    'bone_jaw', 'Jaw',
+    { x: 560, y: 395 }, { x: 660, y: 525 },
+    bHead.id, '#38BDF8', 85
+  );
+
+  // Vector layers (bottom-to-top in canvas render = reversed array order)
+  const backdropLayer: Layer = {
+    id: 'layer_backdrop',
+    name: 'Sky',
+    visible: true,
+    opacity: 1,
+    locked: true,
+    kind: 'vector',
+    strokes: [
+      {
+        id: 'st_sky',
+        points: makePts([[0, 0], [1200, 0], [1200, 800], [0, 800]]),
+        color: '#5137A3',
+        fillColor: '#9245A5',
+        strokeWidth: 1,
+        closed: true,
+        shapeKind: 'rectangle',
+      },
+    ],
+  };
+
+  const spinesLayer: Layer = {
+    id: 'layer_spines',
+    name: 'spines',
+    visible: true,
+    opacity: 1,
+    kind: 'vector',
+    boundBoneId: bNeck.id,
+    strokes: [
+      {
+        id: 'st_spine1',
+        points: makePts([[170, 520], [150, 410], [225, 425]]),
+        color: '#9D174D',
+        fillColor: '#EC4899',
+        strokeWidth: 3,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+      {
+        id: 'st_spine2',
+        points: makePts([[215, 390], [208, 290], [295, 315]]),
+        color: '#9D174D',
+        fillColor: '#F43F5E',
+        strokeWidth: 3,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+      {
+        id: 'st_spine3',
+        points: makePts([[310, 275], [322, 185], [402, 232]]),
+        color: '#9D174D',
+        fillColor: '#EC4899',
+        strokeWidth: 3,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+      {
+        id: 'st_spine4',
+        points: makePts([[420, 220], [452, 152], [512, 215]]),
+        color: '#9D174D',
+        fillColor: '#FB7185',
+        strokeWidth: 3,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+    ],
+  };
+
+  const bodyLayer: Layer = {
+    id: 'layer_body',
+    name: 'Body',
+    visible: true,
+    opacity: 1,
+    kind: 'vector',
+    boundBoneId: bBody.id,
+    vectorSettings: { ...DEFAULT_VECTOR_SETTINGS, noisyOutlines: true, noiseOffset: 2.2, noiseScale: 36, extraLines: 0 },
+    strokes: [
+      {
+        id: 'st_neck_body',
+        points: makePts([
+          [115, 800],
+          [165, 535],
+          [265, 315],
+          [405, 200],
+          [555, 215],
+          [605, 345],
+          [495, 340],
+          [385, 365],
+          [315, 520],
+          [340, 800],
+        ]),
+        color: '#064E3B',
+        fillColor: '#0E9F6E',
+        strokeWidth: 4.5,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+      {
+        id: 'st_belly',
+        points: makePts([
+          [260, 800],
+          [258, 560],
+          [325, 375],
+          [435, 290],
+          [555, 305],
+          [520, 355],
+          [405, 385],
+          [335, 550],
+          [345, 800],
+        ]),
+        color: '#047857',
+        fillColor: '#DCF5B5',
+        strokeWidth: 3.5,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+      {
+        id: 'st_spot1',
+        points: makePts([[175, 670], [205, 635], [232, 670], [205, 718]]),
+        color: '#065F46',
+        fillColor: '#0284C7',
+        strokeWidth: 1.5,
+        closed: true,
+        shapeKind: 'circle',
+      },
+      {
+        id: 'st_spot2',
+        points: makePts([[205, 520], [232, 488], [258, 522], [232, 562]]),
+        color: '#065F46',
+        fillColor: '#059669',
+        strokeWidth: 1.5,
+        closed: true,
+        shapeKind: 'circle',
+      },
+      {
+        id: 'st_spot3',
+        points: makePts([[285, 355], [312, 326], [338, 355], [312, 392]]),
+        color: '#065F46',
+        fillColor: '#0284C7',
+        strokeWidth: 1.5,
+        closed: true,
+        shapeKind: 'circle',
+      },
+      {
+        id: 'st_spot4',
+        points: makePts([[395, 255], [422, 232], [448, 258], [422, 285]]),
+        color: '#065F46',
+        fillColor: '#059669',
+        strokeWidth: 1.5,
+        closed: true,
+        shapeKind: 'circle',
+      },
+    ],
+  };
+
+  const hornsLayer: Layer = {
+    id: 'layer_horns',
+    name: 'horns',
+    visible: true,
+    opacity: 1,
+    kind: 'vector',
+    boundBoneId: bHead.id,
+    strokes: [
+      {
+        id: 'st_horn1',
+        points: makePts([[585, 235], [608, 92], [652, 140], [640, 255]]),
+        color: '#9A3412',
+        fillColor: '#FED7AA',
+        strokeWidth: 3.5,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+      {
+        id: 'st_horn1_stripe',
+        points: makePts([[598, 175], [625, 162], [644, 182], [612, 198]]),
+        color: '#BE185D',
+        fillColor: '#F472B6',
+        strokeWidth: 1,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+      {
+        id: 'st_horn2',
+        points: makePts([[645, 255], [705, 118], [735, 172], [692, 280]]),
+        color: '#9A3412',
+        fillColor: '#FDE68A',
+        strokeWidth: 3.5,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+      {
+        id: 'st_horn2_stripe',
+        points: makePts([[668, 200], [702, 188], [718, 210], [682, 224]]),
+        color: '#0E7490',
+        fillColor: '#67E8F9',
+        strokeWidth: 1,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+    ],
+  };
+
+  const headLayer: Layer = {
+    id: 'layer_head',
+    name: 'Head',
+    visible: true,
+    opacity: 1,
+    kind: 'vector',
+    boundBoneId: bHead.id,
+    vectorSettings: { ...DEFAULT_VECTOR_SETTINGS, noisyOutlines: true, noiseOffset: 2, noiseScale: 32, extraLines: 0 },
+    strokes: [
+      {
+        id: 'st_head_shape',
+        points: makePts([
+          [535, 265],
+          [660, 225],
+          [750, 285],
+          [815, 235],
+          [845, 345],
+          [845, 485],
+          [770, 520],
+          [685, 445],
+          [605, 435],
+          [555, 515],
+          [515, 415],
+        ]),
+        color: '#064E3B',
+        fillColor: '#10B981',
+        strokeWidth: 4.5,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+      {
+        id: 'st_nostril',
+        points: makePts([[740, 385], [778, 360], [808, 405], [790, 468], [748, 442]]),
+        color: '#1E1B4B',
+        fillColor: '#2E1065',
+        strokeWidth: 3,
+        closed: true,
+        shapeKind: 'circle',
+      },
+      {
+        id: 'st_brow_ridge',
+        points: makePts([[670, 290], [692, 272], [712, 292], [735, 276], [755, 298]]),
+        color: '#064E3B',
+        fillColor: null,
+        strokeWidth: 4,
+        closed: false,
+        shapeKind: 'freehand',
+      },
+    ],
+  };
+
+  const eyeLayer: Layer = {
+    id: 'layer_eye',
+    name: 'eye',
+    visible: true,
+    opacity: 1,
+    kind: 'vector',
+    boundBoneId: bHead.id,
+    strokes: [
+      {
+        id: 'st_sclera',
+        points: makePts([[595, 292], [628, 250], [668, 268], [670, 330], [635, 362], [592, 336]]),
+        color: '#111827',
+        fillColor: '#FEF08A',
+        strokeWidth: 4,
+        closed: true,
+        shapeKind: 'circle',
+      },
+      {
+        id: 'st_pupil',
+        points: makePts([[622, 305], [648, 288], [664, 315], [652, 348], [624, 344]]),
+        color: '#09090B',
+        fillColor: '#1E1B4B',
+        strokeWidth: 2,
+        closed: true,
+        shapeKind: 'circle',
+      },
+      {
+        id: 'st_eye_shine',
+        points: makePts([[634, 302], [642, 300], [644, 308], [636, 310]]),
+        color: '#FFFFFF',
+        fillColor: '#FFFFFF',
+        strokeWidth: 1,
+        closed: true,
+        shapeKind: 'circle',
+      },
+    ],
+  };
+
+  // Mouth Switch Group layers (Closed, A, E, I, O, U) bound to Jaw bone
+  const mouthSpecs: Array<{ name: string; id: string; pts: Array<[number, number]>; fill: string | null }> = [
+    {
+      name: 'Mouth Closed',
+      id: 'layer_mouth_closed',
+      pts: [[650, 405], [735, 422], [805, 420]],
+      fill: null,
+    },
+    {
+      name: 'Mouth A',
+      id: 'layer_mouth_a',
+      pts: [[650, 398], [768, 412], [755, 505], [682, 512], [642, 462]],
+      fill: '#7F1D1D',
+    },
+    {
+      name: 'Mouth E',
+      id: 'layer_mouth_e',
+      pts: [[645, 405], [778, 408], [765, 458], [662, 458]],
+      fill: '#991B1B',
+    },
+    {
+      name: 'Mouth I',
+      id: 'layer_mouth_i',
+      pts: [[652, 412], [765, 414], [758, 444], [660, 442]],
+      fill: '#7F1D1D',
+    },
+    {
+      name: 'Mouth O',
+      id: 'layer_mouth_o',
+      pts: [[680, 405], [728, 395], [750, 438], [725, 488], [682, 482], [668, 440]],
+      fill: '#7F1D1D',
+    },
+    {
+      name: 'Mouth U',
+      id: 'layer_mouth_u',
+      pts: [[690, 412], [724, 408], [738, 442], [720, 466], [690, 462]],
+      fill: '#991B1B',
+    },
+  ];
+
+  const mouthLayers: Layer[] = mouthSpecs.map((spec) => ({
+    id: spec.id,
+    name: spec.name,
+    visible: true,
+    opacity: 1,
+    kind: 'vector',
+    boundBoneId: bJaw.id,
+    strokes: [
+      {
+        id: `st_${spec.id}`,
+        points: makePts(spec.pts),
+        color: '#064E3B',
+        fillColor: spec.fill,
+        strokeWidth: 4,
+        closed: spec.fill !== null,
+        shapeKind: spec.fill !== null ? 'freehand' : 'line',
+      },
+      ...(spec.fill
+        ? [
+            {
+              id: `st_teeth_${spec.id}`,
+              points: makePts([[670, 416], [684, 440], [698, 418], [716, 442], [732, 418]]),
+              color: '#713F12',
+              fillColor: '#FEF3C7',
+              strokeWidth: 2,
+              closed: true,
+              shapeKind: 'freehand' as const,
+            },
+          ]
+        : []),
+    ],
+  }));
+
+  const mouthSwitch: SwitchGroup = {
+    id: 'switch_mouth',
+    name: 'Mouth',
+    layers: mouthLayers.map((l) => l.id),
+    currentIndex: 1, // Show "Mouth A" initially like the expressive dragon in screenshot 2!
+  };
+
+  // Gentle idle breathing / nodding animation keyframes so pressing Play works right away!
+  const boneKeyframes: BoneKeyframe[] = [
+    { frame: 0, boneId: bHead.id, x: bHead.x, y: bHead.y, angle: bHead.angle, scale: 1, easing: 'ease-out' },
+    { frame: 18, boneId: bHead.id, x: bHead.x, y: bHead.y, angle: bHead.angle + 0.14, scale: 1, easing: 'ease-in' },
+    { frame: 36, boneId: bHead.id, x: bHead.x, y: bHead.y, angle: bHead.angle - 0.08, scale: 1, easing: 'ease-out' },
+    { frame: 54, boneId: bHead.id, x: bHead.x, y: bHead.y, angle: bHead.angle, scale: 1, easing: 'linear' },
+    { frame: 0, boneId: bNeck.id, x: bNeck.x, y: bNeck.y, angle: bNeck.angle, scale: 1, easing: 'ease-out' },
+    { frame: 24, boneId: bNeck.id, x: bNeck.x, y: bNeck.y, angle: bNeck.angle + 0.09, scale: 1, easing: 'ease-in' },
+    { frame: 48, boneId: bNeck.id, x: bNeck.x, y: bNeck.y, angle: bNeck.angle, scale: 1, easing: 'linear' },
+  ];
+
+  const switchKeyframes: SwitchKeyframe[] = [
+    { frame: 0, switchGroupId: mouthSwitch.id, layerIndex: 1 },
+    { frame: 12, switchGroupId: mouthSwitch.id, layerIndex: 4 },
+    { frame: 24, switchGroupId: mouthSwitch.id, layerIndex: 2 },
+    { frame: 36, switchGroupId: mouthSwitch.id, layerIndex: 0 },
+    { frame: 46, switchGroupId: mouthSwitch.id, layerIndex: 1 },
+  ];
+
+  return {
+    id: generateId('char'),
+    name: 'Kodo Dragon Rig',
+    width: 1200,
+    height: 800,
+    backgroundColor: '#2E2656',
+    createdAt: now,
+    updatedAt: now,
+    bones: [bBody, bNeck, bHead, bJaw],
+    pointBindings: {},
+    switchGroups: [mouthSwitch],
+    switchKeyframes,
+    audioTrack: null,
+    boneSwitches: {},
+    boneKeyframes,
+    fps: 24,
+    totalFrames: 96,
+    layers: [
+      ...mouthLayers,
+      eyeLayer,
+      headLayer,
+      hornsLayer,
+      bodyLayer,
+      spinesLayer,
+      backdropLayer,
+    ],
+  };
+}
+
 export function createDefaultCharacter(name = 'Untitled Character'): Character {
+  if (name === 'Untitled Character') {
+    return createStarterDragonCharacter();
+  }
   const now = new Date().toISOString();
   return {
     id: generateId('char'),
@@ -46,6 +502,7 @@ export function createDefaultCharacter(name = 'Untitled Character'): Character {
         name: 'Character Outline',
         visible: true,
         opacity: 1,
+        kind: 'vector',
         strokes: [],
       },
       {
@@ -53,10 +510,15 @@ export function createDefaultCharacter(name = 'Untitled Character'): Character {
         name: 'Color Fills',
         visible: true,
         opacity: 1,
+        kind: 'vector',
         strokes: [],
       },
     ],
   };
+}
+
+export function createBlankCharacter(name = 'New Scene'): Character {
+  return createDefaultCharacter(name);
 }
 
 export function serializeMohoFile(character: Character): string {
@@ -82,7 +544,7 @@ export function serializeMohoFile(character: Character): string {
 
   const doc: MohoFileDocument = {
     format: MOHO_FILE_FORMAT,
-    version: 2,
+    version: 3,
     character: normalizedCharacter,
     switchGroups,
     switchKeyframes,
@@ -140,6 +602,34 @@ function sanitizeLayer(raw: unknown, index: number): Layer | null {
   const rawStrokes = Array.isArray(obj.strokes) ? obj.strokes : [];
   const strokes = rawStrokes.map(sanitizeStroke).filter((s): s is VectorStroke => s !== null);
 
+  let vectorSettings: Layer['vectorSettings'] = undefined;
+  if (obj.vectorSettings && typeof obj.vectorSettings === 'object') {
+    const vs = obj.vectorSettings as Record<string, unknown>;
+    vectorSettings = {
+      scaleCompensation: vs.scaleCompensation !== false,
+      noisyOutlines: Boolean(vs.noisyOutlines),
+      noisyShapes: Boolean(vs.noisyShapes),
+      animatedNoise: Boolean(vs.animatedNoise),
+      noiseOffset: Number.isFinite(Number(vs.noiseOffset)) ? Math.max(0, Math.min(40, Number(vs.noiseOffset))) : 6,
+      noiseScale: Number.isFinite(Number(vs.noiseScale)) ? Math.max(8, Math.min(120, Number(vs.noiseScale))) : 32,
+      extraLines: Number.isFinite(Number(vs.extraLines)) ? Math.max(0, Math.min(4, Math.floor(Number(vs.extraLines)))) : 0,
+    };
+  }
+
+  let referenceTransform: Layer['referenceTransform'] = undefined;
+  if (obj.referenceTransform && typeof obj.referenceTransform === 'object') {
+    const rt = obj.referenceTransform as Record<string, unknown>;
+    referenceTransform = {
+      x: Number.isFinite(Number(rt.x)) ? Number(rt.x) : 600,
+      y: Number.isFinite(Number(rt.y)) ? Number(rt.y) : 400,
+      scaleX: Number.isFinite(Number(rt.scaleX)) ? Math.max(0.05, Number(rt.scaleX)) : 1,
+      scaleY: Number.isFinite(Number(rt.scaleY)) ? Math.max(0.05, Number(rt.scaleY)) : 1,
+      rotation: Number.isFinite(Number(rt.rotation)) ? Number(rt.rotation) : 0,
+      flipX: Boolean(rt.flipX),
+      flipY: Boolean(rt.flipY),
+    };
+  }
+
   return {
     id: typeof obj.id === 'string' && obj.id ? obj.id : generateId('layer'),
     name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : `Layer ${index + 1}`,
@@ -149,6 +639,18 @@ function sanitizeLayer(raw: unknown, index: number): Layer | null {
         ? Math.max(0, Math.min(1, obj.opacity))
         : 1,
     strokes,
+    kind: obj.kind === 'reference' ? 'reference' : 'vector',
+    locked: Boolean(obj.locked),
+    boundBoneId: typeof obj.boundBoneId === 'string' && obj.boundBoneId ? obj.boundBoneId : null,
+    vectorSettings,
+    referenceImageDataUrl:
+      typeof obj.referenceImageDataUrl === 'string' ? obj.referenceImageDataUrl : undefined,
+    referenceTransform,
+    referenceWidth: Number.isFinite(Number(obj.referenceWidth)) ? Number(obj.referenceWidth) : undefined,
+    referenceHeight: Number.isFinite(Number(obj.referenceHeight)) ? Number(obj.referenceHeight) : undefined,
+    cycleLoop: Boolean(obj.cycleLoop),
+    cycleStartFrame: Number.isFinite(Number(obj.cycleStartFrame)) ? Number(obj.cycleStartFrame) : 0,
+    cycleEndFrame: Number.isFinite(Number(obj.cycleEndFrame)) ? Number(obj.cycleEndFrame) : 48,
   };
 }
 
@@ -183,6 +685,7 @@ function sanitizeBone(raw: unknown, index: number): Bone | null {
     y,
     length: Number.isFinite(length) && length > 4 ? length : 60,
     angle: Number.isFinite(angle) ? angle : -Math.PI / 2,
+    scale: Number.isFinite(Number(obj.scale)) ? Math.max(0.1, Math.min(5, Number(obj.scale))) : 1,
     strength:
       typeof obj.strength === 'number' && Number.isFinite(obj.strength)
         ? Math.max(10, Math.min(300, obj.strength))
@@ -290,12 +793,22 @@ function sanitizeBoneKeyframe(raw: unknown): BoneKeyframe | null {
   ) {
     return null;
   }
+  const easing =
+    obj.easing === 'ease-in' ||
+    obj.easing === 'ease-out' ||
+    obj.easing === 'step' ||
+    obj.easing === 'linear'
+      ? obj.easing
+      : 'linear';
+
   return {
     frame: Math.max(0, Math.floor(frame)),
     boneId: obj.boneId,
     x,
     y,
     angle,
+    scale: Number.isFinite(Number(obj.scale)) ? Math.max(0.1, Math.min(5, Number(obj.scale))) : 1,
+    easing,
   };
 }
 
@@ -328,6 +841,7 @@ export function parseMohoFile(jsonText: string): Character {
       name: 'Layer 1',
       visible: true,
       opacity: 1,
+      kind: 'vector',
       strokes: [],
     });
   }

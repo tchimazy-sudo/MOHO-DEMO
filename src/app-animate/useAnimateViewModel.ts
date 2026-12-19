@@ -7,6 +7,7 @@ import {
   BoneKeyframe,
   BoneSwitch,
   Character,
+  KeyframeEasing,
   StagePoint,
   SwitchGroup,
   SwitchGroupHelper,
@@ -20,6 +21,11 @@ import {
   getBoneTip,
   parseMohoFile,
 } from '../shared-core';
+
+interface HistoryEntry {
+  character: Character;
+  label: string;
+}
 
 const ANIMATE_AUTOSAVE_KEY = 'moho_animate_autosave_v1';
 const STUDIO_SHARED_KEY = 'moho_studio_shared_v1';
@@ -64,12 +70,15 @@ export interface AnimateViewModel {
 
   activeTool: AnimateTool;
   selectedBoneId: string | null;
+  selectedKeyframeFrame: number | null;
   currentFrame: number;
   fps: number;
   totalFrames: number;
   isPlaying: boolean;
   loopPlayback: boolean;
   onionSkin: boolean;
+  relativeOnions: boolean;
+  selectedLayerOnly: boolean;
   zoom: number;
   panOffset: StagePoint;
   openedFileName: string | null;
@@ -79,10 +88,13 @@ export interface AnimateViewModel {
 
   setActiveTool: (tool: AnimateTool) => void;
   selectBone: (boneId: string | null) => void;
+  setSelectedKeyframeFrame: (frame: number | null) => void;
   setFps: (fps: number) => void;
   setTotalFrames: (frames: number) => void;
   setLoopPlayback: (loop: boolean) => void;
   setOnionSkin: (enabled: boolean) => void;
+  setRelativeOnions: (enabled: boolean) => void;
+  setSelectedLayerOnly: (enabled: boolean) => void;
   setZoom: (zoom: number) => void;
   setPanOffset: (offset: StagePoint | ((prev: StagePoint) => StagePoint)) => void;
   zoomByFactor: (factor: number, screenPivot?: StagePoint) => void;
@@ -94,11 +106,17 @@ export interface AnimateViewModel {
 
   undo: () => void;
   redo: () => void;
-  pushUndoSnapshot: (snapshot?: Character) => void;
+  pushUndoSnapshot: (snapshot?: Character, label?: string) => void;
 
   hitTestPosedBone: (stagePt: StagePoint) => AnimateBoneHit | null;
   poseMoveBoneBy: (boneId: string, dx: number, dy: number) => void;
   poseRotateBoneTipTo: (boneId: string, tipStagePt: StagePoint) => void;
+
+  addKeyframeAtCurrentFrame: () => void;
+  removeKeyframeAtFrame: (frame: number) => void;
+  moveBoneKeyframe: (fromFrame: number, toFrame: number) => void;
+  moveSwitchKeyframe: (switchGroupId: string, fromFrame: number, toFrame: number) => void;
+  setKeyframeEasing: (frame: number, easing: KeyframeEasing) => void;
 
   setSwitchKeyframe: (frame: number, switchGroupId: string, layerIndex: number) => void;
   removeSwitchKeyframe: (frame: number, switchGroupId: string) => void;
@@ -119,10 +137,13 @@ export function useAnimateViewModel(): AnimateViewModel {
   const [character, setCharacter] = useState<Character>(() => loadInitialCharacter());
   const [activeTool, setActiveTool] = useState<AnimateTool>('SELECT_POSE');
   const [selectedBoneId, setSelectedBoneId] = useState<string | null>(null);
+  const [selectedKeyframeFrame, setSelectedKeyframeFrame] = useState<number | null>(null);
   const [currentFrame, setCurrentFrame] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [loopPlayback, setLoopPlayback] = useState<boolean>(true);
   const [onionSkin, setOnionSkin] = useState<boolean>(false);
+  const [relativeOnions, setRelativeOnions] = useState<boolean>(false);
+  const [selectedLayerOnly, setSelectedLayerOnly] = useState<boolean>(false);
   const [zoom, setZoomState] = useState<number>(0.85);
   const [panOffset, setPanOffset] = useState<StagePoint>({ x: 0, y: 0 });
   const [openedFileName, setOpenedFileName] = useState<string | null>(null);
@@ -133,8 +154,8 @@ export function useAnimateViewModel(): AnimateViewModel {
   const playStartWallRef = useRef<number>(0);
   const playStartFrameRef = useRef<number>(0);
 
-  const pastRef = useRef<Character[]>([]);
-  const futureRef = useRef<Character[]>([]);
+  const pastRef = useRef<HistoryEntry[]>([]);
+  const futureRef = useRef<HistoryEntry[]>([]);
   const [, setHistoryTick] = useState(0);
 
   const characterRef = useRef(character);
@@ -404,9 +425,9 @@ export function useAnimateViewModel(): AnimateViewModel {
     seekToFrame(0);
   }, [seekToFrame]);
 
-  const pushUndoSnapshot = useCallback((snapshot?: Character) => {
+  const pushUndoSnapshot = useCallback((snapshot?: Character, label = 'Animation Edit') => {
     const snap = cloneCharacter(snapshot ?? characterRef.current);
-    pastRef.current = [...pastRef.current.slice(-(MAX_HISTORY - 1)), snap];
+    pastRef.current = [...pastRef.current.slice(-(MAX_HISTORY - 1)), { character: snap, label }];
     futureRef.current = [];
     setHistoryTick((t) => t + 1);
   }, []);
@@ -416,25 +437,28 @@ export function useAnimateViewModel(): AnimateViewModel {
     if (past.length === 0) return;
     const previous = past[past.length - 1];
     pastRef.current = past.slice(0, -1);
-    futureRef.current = [cloneCharacter(characterRef.current), ...futureRef.current].slice(
-      0,
-      MAX_HISTORY
-    );
-    setCharacter(previous);
+    futureRef.current = [
+      { character: cloneCharacter(characterRef.current), label: previous.label },
+      ...futureRef.current,
+    ].slice(0, MAX_HISTORY);
+    setCharacter(previous.character);
     setHistoryTick((t) => t + 1);
-  }, []);
+    showToast(`Undone - ${previous.label}`);
+  }, [showToast]);
 
   const redo = useCallback(() => {
     const future = futureRef.current;
     if (future.length === 0) return;
     const next = future[0];
     futureRef.current = future.slice(1);
-    pastRef.current = [...pastRef.current, cloneCharacter(characterRef.current)].slice(
-      -MAX_HISTORY
-    );
-    setCharacter(next);
+    pastRef.current = [
+      ...pastRef.current,
+      { character: cloneCharacter(characterRef.current), label: next.label },
+    ].slice(-MAX_HISTORY);
+    setCharacter(next.character);
     setHistoryTick((t) => t + 1);
-  }, []);
+    showToast(`Redone - ${next.label}`);
+  }, [showToast]);
 
   const setFps = useCallback(
     (nextFps: number) => {
@@ -609,9 +633,152 @@ export function useAnimateViewModel(): AnimateViewModel {
     );
   }, []);
 
+  const addKeyframeAtCurrentFrame = useCallback(() => {
+    const frame = currentFrameRef.current;
+    const char = characterRef.current;
+    const liveBones = evaluateBonesAtFrame(char.bones ?? [], char.boneKeyframes ?? [], frame);
+    if (liveBones.length === 0 && (char.switchGroups?.length ?? 0) === 0) {
+      showToast('No bones or switch groups to keyframe.');
+      return;
+    }
+
+    pushUndoSnapshot(undefined, 'Keyframe Added');
+    const targetBone = selectedBoneId
+      ? liveBones.find((b) => b.id === selectedBoneId)
+      : liveBones[0];
+
+    setCharacter((prev) => {
+      const nextBoneKfs = [...(prev.boneKeyframes ?? [])];
+      if (targetBone) {
+        const filtered = nextBoneKfs.filter(
+          (kf) => !(kf.frame === frame && kf.boneId === targetBone.id)
+        );
+        filtered.push({
+          frame,
+          boneId: targetBone.id,
+          x: targetBone.x,
+          y: targetBone.y,
+          angle: targetBone.angle,
+          scale: targetBone.scale ?? 1,
+          easing: 'linear',
+        });
+        nextBoneKfs.length = 0;
+        nextBoneKfs.push(...filtered);
+      }
+
+      const nextSwitchKfs = [...(prev.switchKeyframes ?? [])];
+      for (const sg of prev.switchGroups ?? []) {
+        if (!nextSwitchKfs.some((kf) => kf.switchGroupId === sg.id && kf.frame === frame)) {
+          const idx = activeSwitchIndices[sg.id] ?? sg.currentIndex;
+          nextSwitchKfs.push({ frame, switchGroupId: sg.id, layerIndex: idx });
+        }
+      }
+
+      return {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        boneKeyframes: nextBoneKfs.sort((a, b) => a.frame - b.frame),
+        switchKeyframes: nextSwitchKfs.sort((a, b) => a.frame - b.frame),
+      };
+    });
+    setSelectedKeyframeFrame(frame);
+    showToast(`Added keyframe at Frame ${frame}`);
+  }, [activeSwitchIndices, pushUndoSnapshot, selectedBoneId, showToast]);
+
+  const removeKeyframeAtFrame = useCallback(
+    (frame: number) => {
+      const hasBone = (characterRef.current.boneKeyframes ?? []).some((k) => k.frame === frame);
+      const hasSwitch = (characterRef.current.switchKeyframes ?? []).some((k) => k.frame === frame);
+      if (!hasBone && !hasSwitch) {
+        showToast(`No keyframe at Frame ${frame}`);
+        return;
+      }
+      pushUndoSnapshot(undefined, 'Keyframe Removed');
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        boneKeyframes: (prev.boneKeyframes ?? []).filter((k) => k.frame !== frame),
+        switchKeyframes: (prev.switchKeyframes ?? []).filter((k) => k.frame !== frame),
+      }));
+      if (selectedKeyframeFrame === frame) setSelectedKeyframeFrame(null);
+      showToast(`Removed keyframe at Frame ${frame}`);
+    },
+    [pushUndoSnapshot, selectedKeyframeFrame, showToast]
+  );
+
+  const moveBoneKeyframe = useCallback(
+    (fromFrame: number, toFrame: number) => {
+      const maxF = (characterRef.current.totalFrames ?? 120) - 1;
+      const clampedTo = Math.max(0, Math.min(maxF, Math.round(toFrame)));
+      if (clampedTo === fromFrame) return;
+      pushUndoSnapshot(undefined, 'Keyframe Moved');
+      setCharacter((prev) => {
+        const moving = (prev.boneKeyframes ?? []).filter((k) => k.frame === fromFrame);
+        if (moving.length === 0) return prev;
+        const kept = (prev.boneKeyframes ?? []).filter(
+          (k) => k.frame !== fromFrame && k.frame !== clampedTo
+        );
+        const moved = moving.map((k) => ({ ...k, frame: clampedTo }));
+        return {
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          boneKeyframes: [...kept, ...moved].sort((a, b) => a.frame - b.frame),
+        };
+      });
+      setSelectedKeyframeFrame(clampedTo);
+      setCurrentFrame(clampedTo);
+    },
+    [pushUndoSnapshot]
+  );
+
+  const moveSwitchKeyframe = useCallback(
+    (switchGroupId: string, fromFrame: number, toFrame: number) => {
+      const maxF = (characterRef.current.totalFrames ?? 120) - 1;
+      const clampedTo = Math.max(0, Math.min(maxF, Math.round(toFrame)));
+      if (clampedTo === fromFrame) return;
+      pushUndoSnapshot(undefined, 'Switch Keyframe Moved');
+      setCharacter((prev) => {
+        const moving = (prev.switchKeyframes ?? []).find(
+          (k) => k.switchGroupId === switchGroupId && k.frame === fromFrame
+        );
+        if (!moving) return prev;
+        const kept = (prev.switchKeyframes ?? []).filter(
+          (k) =>
+            !(
+              k.switchGroupId === switchGroupId &&
+              (k.frame === fromFrame || k.frame === clampedTo)
+            )
+        );
+        return {
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          switchKeyframes: [...kept, { ...moving, frame: clampedTo }].sort(
+            (a, b) => a.frame - b.frame
+          ),
+        };
+      });
+      setCurrentFrame(clampedTo);
+    },
+    [pushUndoSnapshot]
+  );
+
+  const setKeyframeEasing = useCallback(
+    (frame: number, easing: KeyframeEasing) => {
+      pushUndoSnapshot(undefined, 'Easing Changed');
+      setCharacter((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        boneKeyframes: (prev.boneKeyframes ?? []).map((k) =>
+          k.frame === frame ? { ...k, easing } : k
+        ),
+      }));
+    },
+    [pushUndoSnapshot]
+  );
+
   const setSwitchKeyframe = useCallback(
     (frame: number, switchGroupId: string, layerIndex: number) => {
-      pushUndoSnapshot();
+      pushUndoSnapshot(undefined, 'Mouth Switch Changed');
       setCharacter((prev) => {
         const nextKfs = [
           ...(prev.switchKeyframes ?? []).filter(
@@ -635,7 +802,7 @@ export function useAnimateViewModel(): AnimateViewModel {
 
   const removeSwitchKeyframe = useCallback(
     (frame: number, switchGroupId: string) => {
-      pushUndoSnapshot();
+      pushUndoSnapshot(undefined, 'Switch Keyframe Removed');
       setCharacter((prev) => ({
         ...prev,
         updatedAt: new Date().toISOString(),
@@ -842,12 +1009,15 @@ export function useAnimateViewModel(): AnimateViewModel {
 
     activeTool,
     selectedBoneId,
+    selectedKeyframeFrame,
     currentFrame,
     fps,
     totalFrames,
     isPlaying,
     loopPlayback,
     onionSkin,
+    relativeOnions,
+    selectedLayerOnly,
     zoom,
     panOffset,
     openedFileName,
@@ -857,10 +1027,13 @@ export function useAnimateViewModel(): AnimateViewModel {
 
     setActiveTool,
     selectBone: setSelectedBoneId,
+    setSelectedKeyframeFrame,
     setFps,
     setTotalFrames,
     setLoopPlayback,
     setOnionSkin,
+    setRelativeOnions,
+    setSelectedLayerOnly,
     setZoom,
     setPanOffset,
     zoomByFactor,
@@ -877,6 +1050,12 @@ export function useAnimateViewModel(): AnimateViewModel {
     hitTestPosedBone,
     poseMoveBoneBy,
     poseRotateBoneTipTo,
+
+    addKeyframeAtCurrentFrame,
+    removeKeyframeAtFrame,
+    moveBoneKeyframe,
+    moveSwitchKeyframe,
+    setKeyframeEasing,
 
     setSwitchKeyframe,
     removeSwitchKeyframe,

@@ -3,10 +3,8 @@ import {
   Circle,
   Minimize2,
   Minus,
-  Redo2,
   Square,
   Trash2,
-  Undo2,
   X,
 } from 'lucide-react';
 import { ShapeKind } from '../shared-core';
@@ -45,15 +43,15 @@ export const ColorBrushBar: React.FC<ColorBrushBarProps> = ({ viewModel }) => {
   const [pickerOpen, setPickerOpen] = useState(false);
 
   return (
-    <div className="h-12 shrink-0 bg-[#1C1F24] border-b border-[#2A2E36] px-4 flex items-center justify-between gap-4 overflow-x-auto">
-      <div className="flex items-center gap-4 shrink-0">
+    <div className="h-11 shrink-0 bg-[#1C1E22] border-b border-[#2D3138] px-3 sm:px-4 flex items-center justify-between gap-3 overflow-x-auto">
+      <div className="flex items-center gap-3 sm:gap-4 shrink-0">
         {/* Color Picker Trigger & Swatches */}
         <div className="relative flex items-center gap-2">
           <button
             type="button"
             onClick={() => setPickerOpen((o) => !o)}
             aria-label="Open Color Picker"
-            className="min-h-[36px] px-2.5 flex items-center gap-2 rounded-md bg-[#252930] hover:bg-[#2F343E] border border-[#323741] transition-colors shrink-0"
+            className="min-h-[34px] px-2.5 flex items-center gap-2 rounded-md bg-[#25282E] hover:bg-[#31363F] border border-[#2D3138] transition-colors shrink-0"
           >
             <span
               className="w-4 h-4 rounded-full border-2 border-white/80 shrink-0 shadow-sm"
@@ -146,7 +144,7 @@ export const ColorBrushBar: React.FC<ColorBrushBarProps> = ({ viewModel }) => {
             value={viewModel.brushSize}
             onChange={(e) => viewModel.setBrushSize(Number(e.target.value))}
             aria-label="Brush size"
-            className="w-24 sm:w-28 accent-[#3B82F6] cursor-pointer"
+            className="w-24 sm:w-28 accent-[#22D3EE] cursor-pointer"
           />
           <span className="font-mono-tabular text-xs text-[#E5E7EB] w-10 text-right">
             {viewModel.brushSize}px
@@ -227,31 +225,11 @@ export const ColorBrushBar: React.FC<ColorBrushBarProps> = ({ viewModel }) => {
         )}
       </div>
 
-      {/* Mobile Undo/Redo + Contextual Hint */}
+      {/* Contextual Hint */}
       <div className="flex items-center gap-2 shrink-0">
         <span className="hidden lg:inline text-xs text-[#9CA3AF] whitespace-nowrap">
           {TOOL_HINTS[viewModel.activeTool]}
         </span>
-        <div className="flex md:hidden items-center gap-1">
-          <button
-            type="button"
-            onClick={viewModel.undo}
-            disabled={!viewModel.canUndo}
-            aria-label="Undo"
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-md text-[#D1D5DB] hover:bg-[#2A2E36] disabled:opacity-35"
-          >
-            <Undo2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={viewModel.redo}
-            disabled={!viewModel.canRedo}
-            aria-label="Redo"
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-md text-[#D1D5DB] hover:bg-[#2A2E36] disabled:opacity-35"
-          >
-            <Redo2 className="w-4 h-4" />
-          </button>
-        </div>
       </div>
     </div>
   );

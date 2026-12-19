@@ -29,7 +29,7 @@ export const MohoAnimateApp: React.FC = () => {
   }, [viewModel]);
 
   return (
-    <div className="h-full w-full flex flex-col bg-[#141619] text-[#F1F3F5] overflow-hidden">
+    <div className="h-full w-full flex flex-col bg-[#111214] text-[#F1F3F5] overflow-hidden">
       <AnimateTopBar viewModel={viewModel} />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -48,13 +48,13 @@ export const MohoAnimateApp: React.FC = () => {
       {viewModel.toastMessage && (
         <div
           role="status"
-          className="fixed bottom-76 left-1/2 -translate-x-1/2 z-50 bg-[#1C1F24] border border-[#323741] text-[#F1F3F5] text-xs font-medium px-4 py-2.5 rounded-lg shadow-xl flex items-center gap-3"
+          className="fixed bottom-76 left-1/2 -translate-x-1/2 z-50 bg-[#1C1E22] border border-[#22D3EE]/50 text-[#F1F3F5] text-xs font-medium px-4 py-2.5 rounded-lg shadow-xl flex items-center gap-3"
         >
           <span>{viewModel.toastMessage}</span>
           <button
             type="button"
             onClick={viewModel.dismissToast}
-            className="text-[#9CA3AF] hover:text-white"
+            className="text-[#22D3EE] hover:text-white"
           >
             Dismiss
           </button>
