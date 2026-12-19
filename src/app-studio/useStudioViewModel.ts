@@ -20,6 +20,7 @@ import {
   createBlankCharacter,
   createBoneFromEndpoints,
   createCirclePoints,
+  createHumanDemoCharacter,
   createHumanoidSkeleton,
   createLinePoints,
   createRectanglePoints,
@@ -1755,6 +1756,17 @@ export function useStudioViewModel() {
     showToast('Loaded Kodo Dragon Rig');
   }, [commitChange, showToast]);
 
+  const loadHumanDemo = useCallback(() => {
+    const demo = createHumanDemoCharacter();
+    commitChange('Load Human Demo Rig', () => demo);
+    setActiveLayerId(demo.layers[0]?.id ?? '');
+    setSelectedBoneId(demo.bones?.[0]?.id ?? null);
+    setCurrentFrame(1);
+    setZoom(0.92);
+    setPan({ x: 0, y: 0 });
+    showToast('Loaded Human Demo Rig (Mouth, Eyes & Head Switches)');
+  }, [commitChange, showToast]);
+
   const newBlankScene = useCallback(() => {
     const blank = createBlankCharacter('New Scene');
     commitChange('New Blank Scene', () => blank);
@@ -1953,6 +1965,7 @@ export function useStudioViewModel() {
     openMohoFile,
     saveMohoFile,
     loadStarterDragon,
+    loadHumanDemo,
     newBlankScene,
   };
 }

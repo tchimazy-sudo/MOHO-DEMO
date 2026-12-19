@@ -1,5 +1,5 @@
 import { Character, DEFAULT_VECTOR_SETTINGS, Layer, VectorPoint, VectorStroke, generateId } from './models';
-import { BindPoints, Bone, DEFAULT_BONE_COLOR, createBoneFromEndpoints } from './rigModels';
+import { BindPoints, Bone, DEFAULT_BONE_COLOR, createBoneFromEndpoints, createHumanoidSkeleton } from './rigModels';
 import {
   AudioTrack,
   BoneKeyframe,
@@ -23,6 +23,132 @@ export interface MohoFileDocument {
 
 function makePts(coords: Array<[number, number]>): VectorPoint[] {
   return coords.map(([x, y]) => ({ id: generateId('pt'), x, y }));
+}
+
+export function createHumanDemoCharacter(): Character {
+  const now = new Date().toISOString();
+  const skel = createHumanoidSkeleton(600, 380);
+  const headBone = skel.find((b) => b.name === 'Head') ?? skel[2] ?? skel[0];
+
+  const mouthLayers: Layer[] = ['Neutral', 'A', 'E', 'I', 'O', 'U'].map((mName, idx) => ({
+    id: generateId('layer'),
+    name: `Mouth_${mName}`,
+    visible: idx === 0,
+    opacity: 1,
+    kind: 'vector',
+    boundBoneId: headBone?.id,
+    strokes: [
+      {
+        id: generateId('st'),
+        points: makePts([[580, 420], [620, 420], [620, 440], [580, 440]]),
+        color: '#1F2937',
+        fillColor: idx === 0 ? '#DC2626' : '#991B1B',
+        strokeWidth: 3,
+        closed: true,
+        shapeKind: 'rectangle',
+      },
+    ],
+  }));
+
+  const mouthSwitch: SwitchGroup = {
+    id: generateId('switch'),
+    name: 'Mouths',
+    layers: mouthLayers.map((l) => l.id),
+    currentIndex: 0,
+  };
+
+  const eyeLayers: Layer[] = ['Open', 'Half', 'Closed'].map((eName, idx) => ({
+    id: generateId('layer'),
+    name: `Eyes_${eName}`,
+    visible: idx === 0,
+    opacity: 1,
+    kind: 'vector',
+    boundBoneId: headBone?.id,
+    strokes: [
+      {
+        id: generateId('st'),
+        points: makePts([[560, 380], [580, 380], [580, 390], [560, 390]]),
+        color: '#111827',
+        fillColor: '#FFFFFF',
+        strokeWidth: 2,
+        closed: true,
+        shapeKind: 'rectangle',
+      },
+    ],
+  }));
+
+  const blinkSwitch: SwitchGroup = {
+    id: generateId('switch'),
+    name: 'Blink',
+    layers: eyeLayers.map((l) => l.id),
+    currentIndex: 0,
+  };
+
+  const headTurnLayers: Layer[] = ['Left', 'Center', 'Right'].map((hName, idx) => ({
+    id: generateId('layer'),
+    name: `Head_${hName}`,
+    visible: idx === 1,
+    opacity: 1,
+    kind: 'vector',
+    boundBoneId: headBone?.id,
+    strokes: [
+      {
+        id: generateId('st'),
+        points: makePts([[530, 330], [670, 330], [670, 470], [530, 470]]),
+        color: '#D97706',
+        fillColor: '#FBBF24',
+        strokeWidth: 4,
+        closed: true,
+        shapeKind: 'rectangle',
+      },
+    ],
+  }));
+
+  const headTurnSwitch: SwitchGroup = {
+    id: generateId('switch'),
+    name: 'Head Turn',
+    layers: headTurnLayers.map((l) => l.id),
+    currentIndex: 1,
+  };
+
+  const bodyLayer: Layer = {
+    id: generateId('layer'),
+    name: 'Human Body',
+    visible: true,
+    opacity: 1,
+    kind: 'vector',
+    strokes: [
+      {
+        id: generateId('st'),
+        points: makePts([[520, 750], [550, 480], [650, 480], [680, 750]]),
+        color: '#1E3A8A',
+        fillColor: '#3B82F6',
+        strokeWidth: 4,
+        closed: true,
+        shapeKind: 'freehand',
+      },
+    ],
+  };
+
+  return {
+    id: generateId('char'),
+    name: 'Human Demo Rig (Mouth/Eyes/Head)',
+    width: 1200,
+    height: 800,
+    backgroundColor: '#1E1B4B',
+    createdAt: now,
+    updatedAt: now,
+    bones: skel,
+    pointBindings: {},
+    switchGroups: [mouthSwitch, blinkSwitch, headTurnSwitch],
+    switchKeyframes: [],
+    audioTrack: null,
+    boneSwitches: headBone ? { [headBone.id]: headTurnSwitch.id } : {},
+    boneKeyframes: [],
+    fps: 24,
+    totalFrames: 96,
+    layers: [...mouthLayers, ...eyeLayers, ...headTurnLayers, bodyLayer],
+  };
 }
 
 /**

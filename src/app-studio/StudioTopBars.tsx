@@ -98,6 +98,9 @@ export const StudioTopBars: React.FC<StudioTopBarsProps> = ({
                       <button type="button" className={menuItemClass} onClick={() => { vm.loadStarterDragon(); setOpenMenu(null); }}>
                         <span>Load Kodo Dragon Rig</span>
                       </button>
+                      <button type="button" className={menuItemClass} onClick={() => { vm.loadHumanDemo(); setOpenMenu(null); }}>
+                        <span>Load Human Demo Rig (Mouth/Eyes/Head)</span>
+                      </button>
                       <button type="button" className={menuItemClass} onClick={() => { vm.newBlankScene(); setOpenMenu(null); }}>
                         <span>New Blank Scene</span>
                       </button>
