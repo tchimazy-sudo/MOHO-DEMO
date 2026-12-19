@@ -5,12 +5,14 @@ import {
   Bone,
   BoneHierarchy,
   BoneKeyframe,
+  BoneSwitchHelper,
   Character,
   DEFAULT_BONE_COLOR,
   KeyframeEasing,
   Layer,
   ShapeKind,
   StagePoint,
+  SwitchGroup,
   SwitchGroupHelper,
   SwitchKeyframe,
   VectorPoint,
@@ -185,11 +187,24 @@ export function useStudioViewModel() {
     [restBones, boneKeyframes, currentFrame]
   );
 
-  // Switch indices at current frame
-  const switchIndices = useMemo(
-    () => SwitchGroupHelper.evaluateSwitchIndicesAtFrame(switchGroups, switchKeyframes, currentFrame),
-    [switchGroups, switchKeyframes, currentFrame]
-  );
+  // Switch indices at current frame (including Smart Bone / bone-switches control for head turns, blinks, walk cycles)
+  const switchIndices = useMemo(() => {
+    const baseIndices = SwitchGroupHelper.evaluateSwitchIndicesAtFrame(
+      switchGroups,
+      switchKeyframes,
+      currentFrame
+    );
+    const boneSwitches = character.boneSwitches ?? {};
+    for (const [boneId, sgId] of Object.entries(boneSwitches)) {
+      const bone = posedBones.find((b) => b.id === boneId);
+      const restB = restBones.find((b) => b.id === boneId);
+      const group = switchGroups.find((sg) => sg.id === sgId);
+      if (bone && restB && group && group.layers.length > 0) {
+        baseIndices[sgId] = SwitchGroupHelper.computeLayerIndexFromBone(bone, restB, group.layers.length);
+      }
+    }
+    return baseIndices;
+  }, [switchGroups, switchKeyframes, currentFrame, character.boneSwitches, posedBones, restBones]);
 
   const activeLayer = useMemo(
     () => character.layers.find((l) => l.id === activeLayerId) ?? null,
@@ -1316,6 +1331,65 @@ export function useStudioViewModel() {
     [commitChange, restBones, showToast]
   );
 
+  const linkBoneToSwitchGroup = useCallback(
+    (boneId: string, switchGroupId: string | null) => {
+      commitChange('Link Bone to Switch (Smart Bone)', (prev) => {
+        const currentBs = prev.boneSwitches ?? {};
+        const nextBs = switchGroupId
+          ? BoneSwitchHelper.linkBone(currentBs, boneId, switchGroupId)
+          : BoneSwitchHelper.unlinkBone(currentBs, boneId);
+        return { ...prev, boneSwitches: nextBs };
+      });
+      showToast(switchGroupId ? 'Bone linked to Switch Group (Smart Bone action)' : 'Bone unlinked from Switch Group');
+    },
+    [commitChange, showToast]
+  );
+
+  const addSmartActionPreset = useCallback(
+    (type: 'head_turn' | 'blink' | 'walk_cycle') => {
+      const sgId = generateId('switch');
+      let name = 'Head Turn';
+      let subNames = ['Head Left', 'Head Center', 'Head Right'];
+      if (type === 'blink') {
+        name = 'Blink';
+        subNames = ['Open', 'Half', 'Closed'];
+      } else if (type === 'walk_cycle') {
+        name = 'Walk Cycle';
+        subNames = ['Contact', 'Recoil', 'Pass', 'Up'];
+      }
+
+      const newLayers: Layer[] = subNames.map((sName, idx) => ({
+        id: generateId('layer'),
+        name: `${name}_${sName}`,
+        visible: idx === 0,
+        opacity: 1,
+        kind: 'vector',
+        strokes: [],
+      }));
+
+      commitChange(`Add Smart Action: ${name}`, (prev) => {
+        const newGroup: SwitchGroup = {
+          id: sgId,
+          name,
+          layers: newLayers.map((l) => l.id),
+          currentIndex: 0,
+        };
+        const targetBone = prev.bones?.[0] ?? null;
+        const bId = targetBone ? targetBone.id : null;
+        const nextBs = bId ? BoneSwitchHelper.linkBone(prev.boneSwitches ?? {}, bId, sgId) : (prev.boneSwitches ?? {});
+
+        return {
+          ...prev,
+          layers: [...newLayers, ...prev.layers],
+          switchGroups: [...(prev.switchGroups ?? []), newGroup],
+          boneSwitches: nextBs,
+        };
+      });
+      showToast(`Created Smart Action "${name}" (${subNames.length} switch layers driven by bone)`);
+    },
+    [commitChange, showToast]
+  );
+
   const addHumanoidPreset = useCallback(() => {
     const skel = createHumanoidSkeleton(character.width / 2, character.height / 2 + 40);
     commitChange('Add Humanoid Rig', (prev) => ({
@@ -1855,6 +1929,8 @@ export function useStudioViewModel() {
     unbindPointsInRect,
     releaseAllPointBindings,
     bindLayerToBone,
+    linkBoneToSwitchGroup,
+    addSmartActionPreset,
     addHumanoidPreset,
     // Layer & Reference actions
     addVectorLayer,

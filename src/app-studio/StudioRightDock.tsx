@@ -370,6 +370,35 @@ export const StudioRightDock: React.FC<StudioRightDockProps> = ({
               </div>
             </div>
 
+            {/* Smart Actions / Bone Switch Presets */}
+            <div className="px-2 py-1 bg-[#15171B] border-b border-[#2B2F36] flex items-center gap-1 shrink-0">
+              <span className="text-[9px] text-[#9CA3AF] shrink-0 font-medium">Smart Actions:</span>
+              <button
+                type="button"
+                onClick={() => vm.addSmartActionPreset('head_turn')}
+                className="px-1.5 py-0.5 rounded bg-[#22D3EE]/20 hover:bg-[#22D3EE]/30 text-[#22D3EE] text-[9px] font-semibold"
+                title="Create Head Turn switch layer driven by bone"
+              >
+                + Head Turn
+              </button>
+              <button
+                type="button"
+                onClick={() => vm.addSmartActionPreset('blink')}
+                className="px-1.5 py-0.5 rounded bg-[#22D3EE]/20 hover:bg-[#22D3EE]/30 text-[#22D3EE] text-[9px] font-semibold"
+                title="Create Eye Blink switch layer driven by bone"
+              >
+                + Blink
+              </button>
+              <button
+                type="button"
+                onClick={() => vm.addSmartActionPreset('walk_cycle')}
+                className="px-1.5 py-0.5 rounded bg-[#22D3EE]/20 hover:bg-[#22D3EE]/30 text-[#22D3EE] text-[9px] font-semibold"
+                title="Create Walk Cycle switch layer driven by bone"
+              >
+                + Walk
+              </button>
+            </div>
+
             {/* Hierarchy list */}
             <div className="flex-1 min-h-0 overflow-y-auto px-1 py-1 space-y-[1px]">
               {/* Root bone folder row */}
