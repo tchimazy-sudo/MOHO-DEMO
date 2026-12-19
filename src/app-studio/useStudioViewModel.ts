@@ -34,8 +34,17 @@ import {
   parseMohoFile,
   serializeMohoFile,
   simplifyVectorPoints,
+  transformPointByBone,
 } from '../shared-core';
 import { StudioToolId } from './studioTools';
+
+export interface SelectedPointRef {
+  layerId: string;
+  strokeId: string;
+  pointId: string;
+}
+
+export type PointSelectMode = 'single' | 'multi' | 'box';
 
 const STUDIO_SHARED_KEY = 'moho_studio_shared_v1';
 const MAX_HISTORY = 60;
@@ -92,8 +101,15 @@ export function useStudioViewModel() {
     const initial = loadInitialCharacter();
     return initial.bones?.[1]?.id ?? initial.bones?.[0]?.id ?? null;
   });
-  const [selectedPoint, setSelectedPoint] = useState<{ layerId: string; strokeId: string; pointId: string } | null>(null);
+  const [selectedPoints, setSelectedPoints] = useState<SelectedPointRef[]>([]);
+  const [selectMode, setSelectMode] = useState<PointSelectMode>('box');
+  const [selectedShape, setSelectedShape] = useState<{ layerId: string; strokeId: string } | null>(null);
   const [selectedKeyframe, setSelectedKeyframe] = useState<{ type: 'bone' | 'switch'; frame: number; id: string } | null>(null);
+
+  const selectedPoint = selectedPoints[0] ?? null;
+  const setSelectedPoint = useCallback((ref: SelectedPointRef | null) => {
+    setSelectedPoints(ref ? [ref] : []);
+  }, []);
 
   // Style panel state
   const [strokeColor, setStrokeColor] = useState('#064E3B');
@@ -390,14 +406,31 @@ export function useStudioViewModel() {
 
   const pickStyleAtPoint = useCallback(
     (pt: StagePoint, selectLayerToo = false) => {
+      const restById = new Map(restBones.map((b) => [b.id, b]));
+      const posedById = new Map(posedBones.map((b) => [b.id, b]));
+      const bindings = character.pointBindings ?? {};
+
       for (const layer of character.layers) {
         if (!layer.visible || layer.kind === 'reference') continue;
+        const lRest = layer.boundBoneId ? restById.get(layer.boundBoneId) : undefined;
+        const lPosed = layer.boundBoneId ? posedById.get(layer.boundBoneId) : undefined;
+
         for (let s = layer.strokes.length - 1; s >= 0; s--) {
           const st = layer.strokes[s];
-          const hitInside = st.closed && st.points.length >= 3 && isPointInPolygon(pt, st.points);
-          const hitEdge = st.points.some((p, i) =>
-            distanceBetween(p, pt) < 14 ||
-            (i < st.points.length - 1 && distancePointToSegment(pt, p, st.points[i + 1]).distance < 14)
+          const worldPts = st.points.map((p) => {
+            const bId = BindPointsHelper.getBoundBoneId(bindings, p.id);
+            if (bId) {
+              const r = restById.get(bId);
+              const pb = posedById.get(bId);
+              if (r && pb) return transformPointByBone(p, r, pb);
+            }
+            if (lRest && lPosed) return transformPointByBone(p, lRest, lPosed);
+            return p;
+          });
+          const hitInside = st.closed && worldPts.length >= 3 && isPointInPolygon(pt, worldPts);
+          const hitEdge = worldPts.some((p, i) =>
+            distanceBetween(p, pt) < 16 ||
+            (i < worldPts.length - 1 && distancePointToSegment(pt, p, worldPts[i + 1]).distance < 16)
           );
           if (hitInside || hitEdge) {
             setStrokeColor(st.color);
@@ -408,15 +441,157 @@ export function useStudioViewModel() {
             } else {
               setFillEnabled(false);
             }
-            if (selectLayerToo) setActiveLayerId(layer.id);
-            showToast('Style sampled');
+            if (selectLayerToo) {
+              setActiveLayerId(layer.id);
+              setSelectedShape({ layerId: layer.id, strokeId: st.id });
+              showToast(`Selected shape on "${layer.name}"`);
+            } else {
+              showToast('Style sampled');
+            }
             return true;
           }
         }
       }
+      if (selectLayerToo) setSelectedShape(null);
       return false;
     },
-    [character.layers, showToast]
+    [character.layers, character.pointBindings, posedBones, restBones, showToast]
+  );
+
+  const applyStyleToSelectedShape = useCallback(
+    (patch?: Partial<Pick<VectorStroke, 'color' | 'fillColor' | 'strokeWidth'>>) => {
+      if (!selectedShape) return false;
+      commitChange('Apply Shape Style', (prev) => ({
+        ...prev,
+        layers: prev.layers.map((l) =>
+          l.id === selectedShape.layerId
+            ? {
+                ...l,
+                strokes: l.strokes.map((st) =>
+                  st.id === selectedShape.strokeId
+                    ? {
+                        ...st,
+                        color: patch?.color ?? strokeColor,
+                        fillColor:
+                          patch && 'fillColor' in patch
+                            ? patch.fillColor ?? null
+                            : st.closed && fillEnabled
+                              ? fillColor
+                              : patch?.fillColor === null
+                                ? null
+                                : fillEnabled
+                                  ? fillColor
+                                  : null,
+                        strokeWidth: patch?.strokeWidth ?? strokeWidth,
+                      }
+                    : st
+                ),
+              }
+            : l
+        ),
+      }));
+      return true;
+    },
+    [commitChange, fillColor, fillEnabled, selectedShape, strokeColor, strokeWidth]
+  );
+
+  const deleteSelectedShape = useCallback(() => {
+    if (!selectedShape) return;
+    commitChange('Delete Shape', (prev) => ({
+      ...prev,
+      layers: prev.layers.map((l) =>
+        l.id === selectedShape.layerId
+          ? { ...l, strokes: l.strokes.filter((s) => s.id !== selectedShape.strokeId) }
+          : l
+      ),
+    }));
+    setSelectedShape(null);
+    showToast('Shape deleted');
+  }, [commitChange, selectedShape, showToast]);
+
+  const hitTestShapeAtPoint = useCallback(
+    (pt: StagePoint): { layerId: string; strokeId: string; locked: boolean; name: string } | null => {
+      const restById = new Map(restBones.map((b) => [b.id, b]));
+      const posedById = new Map(posedBones.map((b) => [b.id, b]));
+      const bindings = character.pointBindings ?? {};
+
+      for (const layer of character.layers) {
+        if (!layer.visible || layer.kind === 'reference') continue;
+        const lRest = layer.boundBoneId ? restById.get(layer.boundBoneId) : undefined;
+        const lPosed = layer.boundBoneId ? posedById.get(layer.boundBoneId) : undefined;
+
+        for (let s = layer.strokes.length - 1; s >= 0; s--) {
+          const st = layer.strokes[s];
+          const worldPts = st.points.map((p) => {
+            const bId = BindPointsHelper.getBoundBoneId(bindings, p.id);
+            if (bId) {
+              const r = restById.get(bId);
+              const pb = posedById.get(bId);
+              if (r && pb) return transformPointByBone(p, r, pb);
+            }
+            if (lRest && lPosed) return transformPointByBone(p, lRest, lPosed);
+            return p;
+          });
+          const hitInside = st.closed && worldPts.length >= 3 && isPointInPolygon(pt, worldPts);
+          const hitEdge = worldPts.some((p, i) =>
+            distanceBetween(p, pt) < 16 ||
+            (i < worldPts.length - 1 && distancePointToSegment(pt, p, worldPts[i + 1]).distance < 16)
+          );
+          if (hitInside || hitEdge) {
+            return { layerId: layer.id, strokeId: st.id, locked: Boolean(layer.locked), name: layer.name };
+          }
+        }
+      }
+      return null;
+    },
+    [character.layers, character.pointBindings, posedBones, restBones]
+  );
+
+  const moveShapeLive = useCallback(
+    (layerId: string, strokeId: string, worldDelta: StagePoint) => {
+      setCharacter((prev) => {
+        const bones = prev.bones ?? [];
+        const posed = evaluateBonesAtFrame(bones, prev.boneKeyframes ?? [], currentFrame);
+        const restMap = new Map(bones.map((b) => [b.id, b]));
+        const posedMap = new Map(posed.map((b) => [b.id, b]));
+        const bindings = prev.pointBindings ?? {};
+
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            if (l.id !== layerId || l.locked || l.kind === 'reference') return l;
+            return {
+              ...l,
+              strokes: l.strokes.map((st) => {
+                if (st.id !== strokeId) return st;
+                return {
+                  ...st,
+                  points: st.points.map((p) => {
+                    const boneId = BindPointsHelper.getBoundBoneId(bindings, p.id) ?? l.boundBoneId ?? null;
+                    let dx = worldDelta.x;
+                    let dy = worldDelta.y;
+                    if (boneId) {
+                      const r = restMap.get(boneId);
+                      const pb = posedMap.get(boneId);
+                      if (r && pb) {
+                        const scaleRatio = (pb.scale ?? 1) / Math.max(0.05, r.scale ?? 1);
+                        const inv = -(pb.angle - r.angle);
+                        const cos = Math.cos(inv);
+                        const sin = Math.sin(inv);
+                        dx = (worldDelta.x * cos - worldDelta.y * sin) / scaleRatio;
+                        dy = (worldDelta.x * sin + worldDelta.y * cos) / scaleRatio;
+                      }
+                    }
+                    return { ...p, x: p.x + dx, y: p.y + dy };
+                  }),
+                };
+              }),
+            };
+          }),
+        };
+      });
+    },
+    [currentFrame]
   );
 
   const applyWidthAtPoint = useCallback(
@@ -529,37 +704,153 @@ export function useStudioViewModel() {
     [activeLayer, addStroke, commitChange, showToast, strokeColor, strokeWidth]
   );
 
-  const moveVectorPointLive = useCallback((layerId: string, strokeId: string, pointId: string, pt: StagePoint) => {
-    setCharacter((prev) => ({
-      ...prev,
-      layers: prev.layers.map((l) =>
-        l.id === layerId
-          ? {
-              ...l,
-              strokes: l.strokes.map((s) =>
-                s.id === strokeId
-                  ? { ...s, points: s.points.map((p) => (p.id === pointId ? { ...p, x: pt.x, y: pt.y } : p)) }
-                  : s
-              ),
-            }
-          : l
-      ),
-    }));
-  }, []);
+  // --- BONE-AWARE POINT COORDS & MULTI-POINT SELECTION ---
+  const getPointWorldPos = useCallback(
+    (pt: StagePoint, layer: Layer, pointId: string): StagePoint => {
+      const bindings = character.pointBindings ?? {};
+      const ptBoneId = BindPointsHelper.getBoundBoneId(bindings, pointId);
+      const boneId = ptBoneId ?? layer.boundBoneId ?? null;
+      if (!boneId) return pt;
+      const rest = restBones.find((b) => b.id === boneId);
+      const posed = posedBones.find((b) => b.id === boneId);
+      if (rest && posed) return transformPointByBone(pt, rest, posed);
+      return pt;
+    },
+    [character.pointBindings, posedBones, restBones]
+  );
+
+  const worldDeltaToRestDelta = useCallback(
+    (worldDelta: StagePoint, layer: Layer, pointId: string): StagePoint => {
+      const bindings = character.pointBindings ?? {};
+      const ptBoneId = BindPointsHelper.getBoundBoneId(bindings, pointId);
+      const boneId = ptBoneId ?? layer.boundBoneId ?? null;
+      if (!boneId) return worldDelta;
+      const rest = restBones.find((b) => b.id === boneId);
+      const posed = posedBones.find((b) => b.id === boneId);
+      if (!rest || !posed) return worldDelta;
+      const scaleRatio = (posed.scale ?? 1) / Math.max(0.05, rest.scale ?? 1);
+      const dAngle = -(posed.angle - rest.angle);
+      const cos = Math.cos(dAngle);
+      const sin = Math.sin(dAngle);
+      return {
+        x: (worldDelta.x * cos - worldDelta.y * sin) / scaleRatio,
+        y: (worldDelta.x * sin + worldDelta.y * cos) / scaleRatio,
+      };
+    },
+    [character.pointBindings, posedBones, restBones]
+  );
+
+  const moveVectorPointLive = useCallback(
+    (layerId: string, strokeId: string, pointId: string, worldPt: StagePoint) => {
+      setCharacter((prev) => {
+        const layer = prev.layers.find((l) => l.id === layerId);
+        if (!layer) return prev;
+        const bindings = prev.pointBindings ?? {};
+        const boneId = BindPointsHelper.getBoundBoneId(bindings, pointId) ?? layer.boundBoneId ?? null;
+        let restPt = worldPt;
+        if (boneId) {
+          const rest = (prev.bones ?? []).find((b) => b.id === boneId);
+          const posed = evaluateBonesAtFrame(prev.bones ?? [], prev.boneKeyframes ?? [], currentFrame).find(
+            (b) => b.id === boneId
+          );
+          if (rest && posed) {
+            const scaleRatio = (posed.scale ?? 1) / Math.max(0.05, rest.scale ?? 1);
+            const dx = (worldPt.x - posed.x) / scaleRatio;
+            const dy = (worldPt.y - posed.y) / scaleRatio;
+            const invAngle = -(posed.angle - rest.angle);
+            const cos = Math.cos(invAngle);
+            const sin = Math.sin(invAngle);
+            restPt = {
+              x: rest.x + dx * cos - dy * sin,
+              y: rest.y + dx * sin + dy * cos,
+            };
+          }
+        }
+        return {
+          ...prev,
+          layers: prev.layers.map((l) =>
+            l.id === layerId
+              ? {
+                  ...l,
+                  strokes: l.strokes.map((s) =>
+                    s.id === strokeId
+                      ? { ...s, points: s.points.map((p) => (p.id === pointId ? { ...p, x: restPt.x, y: restPt.y } : p)) }
+                      : s
+                  ),
+                }
+              : l
+          ),
+        };
+      });
+    },
+    [currentFrame]
+  );
+
+  const moveSelectedPointsLive = useCallback(
+    (worldDelta: StagePoint) => {
+      if (selectedPoints.length === 0) return;
+      const selIds = new Set(selectedPoints.map((s) => s.pointId));
+      setCharacter((prev) => {
+        const bones = prev.bones ?? [];
+        const posed = evaluateBonesAtFrame(bones, prev.boneKeyframes ?? [], currentFrame);
+        const restMap = new Map(bones.map((b) => [b.id, b]));
+        const posedMap = new Map(posed.map((b) => [b.id, b]));
+        const bindings = prev.pointBindings ?? {};
+
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            if (l.locked || l.kind === 'reference') return l;
+            let touched = false;
+            const nextStrokes = l.strokes.map((st) => {
+              if (!st.points.some((p) => selIds.has(p.id))) return st;
+              touched = true;
+              return {
+                ...st,
+                points: st.points.map((p) => {
+                  if (!selIds.has(p.id)) return p;
+                  const boneId = BindPointsHelper.getBoundBoneId(bindings, p.id) ?? l.boundBoneId ?? null;
+                  let dx = worldDelta.x;
+                  let dy = worldDelta.y;
+                  if (boneId) {
+                    const r = restMap.get(boneId);
+                    const pb = posedMap.get(boneId);
+                    if (r && pb) {
+                      const scaleRatio = (pb.scale ?? 1) / Math.max(0.05, r.scale ?? 1);
+                      const inv = -(pb.angle - r.angle);
+                      const cos = Math.cos(inv);
+                      const sin = Math.sin(inv);
+                      dx = (worldDelta.x * cos - worldDelta.y * sin) / scaleRatio;
+                      dy = (worldDelta.x * sin + worldDelta.y * cos) / scaleRatio;
+                    }
+                  }
+                  return { ...p, x: p.x + dx, y: p.y + dy };
+                }),
+              };
+            });
+            return touched ? { ...l, strokes: nextStrokes } : l;
+          }),
+        };
+      });
+    },
+    [currentFrame, selectedPoints]
+  );
 
   const findNearestPoint = useCallback(
-    (pt: StagePoint, radius = 16): { layerId: string; strokeId: string; pointId: string; x: number; y: number } | null => {
-      const layersToCheck = activeLayer && activeLayer.kind !== 'reference' && !activeLayer.locked
-        ? [activeLayer, ...character.layers.filter((l) => l.id !== activeLayer.id)]
-        : character.layers;
+    (pt: StagePoint, radius = 20): { layerId: string; strokeId: string; pointId: string; x: number; y: number } | null => {
+      const layersToCheck =
+        activeLayer && activeLayer.kind !== 'reference' && !activeLayer.locked
+          ? [activeLayer, ...character.layers.filter((l) => l.id !== activeLayer.id)]
+          : character.layers;
       let best: { layerId: string; strokeId: string; pointId: string; x: number; y: number; dist: number } | null = null;
       for (const layer of layersToCheck) {
         if (!layer.visible || layer.locked || layer.kind === 'reference') continue;
         for (const st of layer.strokes) {
           for (const p of st.points) {
-            const d = distanceBetween(pt, p);
+            const wp = getPointWorldPos(p, layer, p.id);
+            const d = distanceBetween(pt, wp);
             if (d <= radius && (!best || d < best.dist)) {
-              best = { layerId: layer.id, strokeId: st.id, pointId: p.id, x: p.x, y: p.y, dist: d };
+              best = { layerId: layer.id, strokeId: st.id, pointId: p.id, x: wp.x, y: wp.y, dist: d };
             }
           }
         }
@@ -567,8 +858,129 @@ export function useStudioViewModel() {
       }
       return best ? { layerId: best.layerId, strokeId: best.strokeId, pointId: best.pointId, x: best.x, y: best.y } : null;
     },
-    [activeLayer, character.layers]
+    [activeLayer, character.layers, getPointWorldPos]
   );
+
+  const collectPointsInRect = useCallback(
+    (a: StagePoint, b: StagePoint, activeLayerFirst = true): SelectedPointRef[] => {
+      const minX = Math.min(a.x, b.x);
+      const maxX = Math.max(a.x, b.x);
+      const minY = Math.min(a.y, b.y);
+      const maxY = Math.max(a.y, b.y);
+
+      const scanLayer = (layer: Layer): SelectedPointRef[] => {
+        if (!layer.visible || layer.locked || layer.kind === 'reference') return [];
+        const hits: SelectedPointRef[] = [];
+        for (const st of layer.strokes) {
+          for (const p of st.points) {
+            const wp = getPointWorldPos(p, layer, p.id);
+            if (wp.x >= minX && wp.x <= maxX && wp.y >= minY && wp.y <= maxY) {
+              hits.push({ layerId: layer.id, strokeId: st.id, pointId: p.id });
+            }
+          }
+        }
+        return hits;
+      };
+
+      if (activeLayerFirst && activeLayer && activeLayer.kind !== 'reference' && !activeLayer.locked) {
+        const activeHits = scanLayer(activeLayer);
+        if (activeHits.length > 0) return activeHits;
+      }
+
+      const allHits: SelectedPointRef[] = [];
+      for (const l of character.layers) {
+        allHits.push(...scanLayer(l));
+      }
+      return allHits;
+    },
+    [activeLayer, character.layers, getPointWorldPos]
+  );
+
+  const togglePointInSelection = useCallback((ref: SelectedPointRef) => {
+    setSelectedPoints((prev) => {
+      const exists = prev.some((p) => p.pointId === ref.pointId);
+      if (exists) return prev.filter((p) => p.pointId !== ref.pointId);
+      return [...prev, ref];
+    });
+  }, []);
+
+  const selectPointsInRect = useCallback(
+    (a: StagePoint, b: StagePoint, additive = false) => {
+      const hits = collectPointsInRect(a, b, true);
+      if (additive) {
+        setSelectedPoints((prev) => {
+          const seen = new Set(prev.map((p) => p.pointId));
+          const merged = [...prev];
+          for (const h of hits) {
+            if (!seen.has(h.pointId)) {
+              seen.add(h.pointId);
+              merged.push(h);
+            }
+          }
+          return merged;
+        });
+      } else {
+        setSelectedPoints(hits);
+      }
+      if (hits.length > 0) {
+        showToast(`Selected ${hits.length} point${hits.length === 1 ? '' : 's'}`);
+      }
+    },
+    [collectPointsInRect, showToast]
+  );
+
+  const selectAllPoints = useCallback(
+    (scope: 'layer' | 'all' = 'layer') => {
+      const hits: SelectedPointRef[] = [];
+      const layers =
+        scope === 'layer' && activeLayer && activeLayer.kind !== 'reference' && !activeLayer.locked
+          ? [activeLayer]
+          : character.layers.filter((l) => l.visible && !l.locked && l.kind !== 'reference');
+      for (const l of layers) {
+        for (const st of l.strokes) {
+          for (const p of st.points) {
+            hits.push({ layerId: l.id, strokeId: st.id, pointId: p.id });
+          }
+        }
+      }
+      setSelectedPoints(hits);
+      showToast(
+        hits.length > 0
+          ? `Selected all ${hits.length} points (${scope === 'layer' ? activeLayer?.name ?? 'layer' : 'all layers'})`
+          : 'No vector points to select'
+      );
+    },
+    [activeLayer, character.layers, showToast]
+  );
+
+  const clearPointSelection = useCallback(() => {
+    setSelectedPoints([]);
+  }, []);
+
+  const deleteSelectedPoints = useCallback(() => {
+    if (selectedPoints.length === 0) return;
+    const delIds = new Set(selectedPoints.map((p) => p.pointId));
+    const count = delIds.size;
+    commitChange('Delete Points', (prev) => {
+      const nextBindings = { ...(prev.pointBindings ?? {}) };
+      for (const id of delIds) delete nextBindings[id];
+      return {
+        ...prev,
+        pointBindings: nextBindings,
+        layers: prev.layers.map((l) => ({
+          ...l,
+          strokes: l.strokes
+            .map((st) => ({
+              ...st,
+              points: st.points.filter((p) => !delIds.has(p.id)),
+            }))
+            .filter((st) => st.points.length > 0),
+        })),
+      };
+    });
+    setSelectedPoints([]);
+    showToast(`Deleted ${count} point${count === 1 ? '' : 's'}`);
+  }, [commitChange, selectedPoints, showToast]);
 
   // Style Copy / Paste / Reset
   const copyStyle = useCallback(() => {
@@ -784,31 +1196,113 @@ export function useStudioViewModel() {
     }));
   }, []);
 
-  const bindPointToSelectedBone = useCallback(
-    (pointId: string) => {
-      if (!selectedBoneId) {
-        showToast('Select a bone first');
+  const bindPointsToBone = useCallback(
+    (pointIds: string[], boneId?: string | null) => {
+      const targetBoneId = boneId ?? selectedBoneId;
+      if (!targetBoneId) {
+        showToast('Select a bone first before binding points');
         return;
       }
-      commitChange('Bind Point', (prev) => ({
-        ...prev,
-        pointBindings: BindPointsHelper.bindPoint(prev.pointBindings ?? {}, pointId, selectedBoneId),
-      }));
-      showToast('Point bound to bone');
+      if (pointIds.length === 0) {
+        showToast('Select 1 or more points first');
+        return;
+      }
+      const bName = restBones.find((b) => b.id === targetBoneId)?.name ?? 'bone';
+      commitChange(pointIds.length > 1 ? `Bind ${pointIds.length} Points` : 'Bind Point', (prev) => {
+        const nextBindings = { ...(prev.pointBindings ?? {}) };
+        for (const pid of pointIds) {
+          nextBindings[pid] = targetBoneId;
+        }
+        return { ...prev, pointBindings: nextBindings };
+      });
+      showToast(`Bound ${pointIds.length} point${pointIds.length === 1 ? '' : 's'} to ${bName}`);
     },
-    [commitChange, selectedBoneId, showToast]
+    [commitChange, restBones, selectedBoneId, showToast]
+  );
+
+  const bindPointToSelectedBone = useCallback(
+    (pointId: string) => {
+      bindPointsToBone([pointId], selectedBoneId);
+    },
+    [bindPointsToBone, selectedBoneId]
+  );
+
+  const bindSelectedPointsToBone = useCallback(
+    (boneId?: string | null) => {
+      bindPointsToBone(
+        selectedPoints.map((p) => p.pointId),
+        boneId ?? selectedBoneId
+      );
+    },
+    [bindPointsToBone, selectedBoneId, selectedPoints]
+  );
+
+  const bindPointsInRect = useCallback(
+    (a: StagePoint, b: StagePoint) => {
+      const hits = collectPointsInRect(a, b, true);
+      if (hits.length === 0) {
+        showToast('No points inside drag box');
+        return;
+      }
+      setSelectedPoints(hits);
+      bindPointsToBone(
+        hits.map((h) => h.pointId),
+        selectedBoneId
+      );
+    },
+    [bindPointsToBone, collectPointsInRect, selectedBoneId, showToast]
+  );
+
+  const unbindPointsBatch = useCallback(
+    (pointIds: string[]) => {
+      if (pointIds.length === 0) return;
+      commitChange(pointIds.length > 1 ? `Release ${pointIds.length} Points` : 'Unbind Point', (prev) => {
+        const nextBindings = { ...(prev.pointBindings ?? {}) };
+        for (const pid of pointIds) delete nextBindings[pid];
+        return { ...prev, pointBindings: nextBindings };
+      });
+      showToast(`Released ${pointIds.length} point${pointIds.length === 1 ? '' : 's'}`);
+    },
+    [commitChange, showToast]
   );
 
   const unbindPoint = useCallback(
     (pointId: string) => {
-      commitChange('Unbind Point', (prev) => ({
-        ...prev,
-        pointBindings: BindPointsHelper.unbindPoint(prev.pointBindings ?? {}, pointId),
-      }));
-      showToast('Point released');
+      unbindPointsBatch([pointId]);
     },
-    [commitChange, showToast]
+    [unbindPointsBatch]
   );
+
+  const unbindSelectedPoints = useCallback(() => {
+    if (selectedPoints.length === 0) {
+      showToast('Select 1 or more points first');
+      return;
+    }
+    unbindPointsBatch(selectedPoints.map((p) => p.pointId));
+  }, [selectedPoints, showToast, unbindPointsBatch]);
+
+  const unbindPointsInRect = useCallback(
+    (a: StagePoint, b: StagePoint) => {
+      const hits = collectPointsInRect(a, b, true);
+      if (hits.length === 0) {
+        showToast('No points inside drag box');
+        return;
+      }
+      setSelectedPoints(hits);
+      unbindPointsBatch(hits.map((h) => h.pointId));
+    },
+    [collectPointsInRect, showToast, unbindPointsBatch]
+  );
+
+  const releaseAllPointBindings = useCallback(() => {
+    const count = Object.keys(character.pointBindings ?? {}).length;
+    if (count === 0) {
+      showToast('No points are currently bound');
+      return;
+    }
+    commitChange('Release All Points', (prev) => ({ ...prev, pointBindings: {} }));
+    showToast(`Released all ${count} bound points`);
+  }, [character.pointBindings, commitChange, showToast]);
 
   const bindLayerToBone = useCallback(
     (layerId: string, boneId: string | null) => {
@@ -1248,6 +1742,12 @@ export function useStudioViewModel() {
     setSelectedBoneId,
     selectedPoint,
     setSelectedPoint,
+    selectedPoints,
+    setSelectedPoints,
+    selectMode,
+    setSelectMode,
+    selectedShape,
+    setSelectedShape,
     selectedKeyframe,
     setSelectedKeyframe,
     // Style
@@ -1319,11 +1819,24 @@ export function useStudioViewModel() {
     fillShapeAtPoint,
     deleteShapeAtPoint,
     pickStyleAtPoint,
+    hitTestShapeAtPoint,
+    moveShapeLive,
+    applyStyleToSelectedShape,
+    deleteSelectedShape,
     applyWidthAtPoint,
     simplifyStrokeAtPoint,
     addPointAt,
+    getPointWorldPos,
+    worldDeltaToRestDelta,
     moveVectorPointLive,
+    moveSelectedPointsLive,
     findNearestPoint,
+    collectPointsInRect,
+    togglePointInSelection,
+    selectPointsInRect,
+    selectAllPoints,
+    clearPointSelection,
+    deleteSelectedPoints,
     // Bone actions
     findNearestBone,
     addBoneFromDrag,
@@ -1332,8 +1845,15 @@ export function useStudioViewModel() {
     deleteBone,
     poseBoneLive,
     setBoneStrengthLive,
+    bindPointsToBone,
     bindPointToSelectedBone,
+    bindSelectedPointsToBone,
+    bindPointsInRect,
+    unbindPointsBatch,
     unbindPoint,
+    unbindSelectedPoints,
+    unbindPointsInRect,
+    releaseAllPointBindings,
     bindLayerToBone,
     addHumanoidPreset,
     // Layer & Reference actions

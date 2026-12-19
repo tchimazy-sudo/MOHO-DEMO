@@ -386,6 +386,212 @@ export const StudioTopBars: React.FC<StudioTopBarsProps> = ({
               <Trash2 className="w-3 h-3" />
             </button>
           </div>
+        ) : vm.activeTool === 'SELECT_POINTS' || vm.activeTool === 'TRANSFORM_POINTS' ? (
+          /* Select / Transform Points Strip: 1 Pt | Multi | Box | All | All Layers | Clear | Bind | Unbind | Del */
+          <div className="flex items-center gap-1.5 text-[10px] text-[#D1D5DB] shrink-0">
+            <div className="flex items-center bg-[#14161A] border border-[#353A44] rounded-[3px] p-[1px]">
+              {(
+                [
+                  { id: 'single', label: '1 Pt' },
+                  { id: 'multi', label: 'Multi' },
+                  { id: 'box', label: 'Box' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => vm.setSelectMode(m.id)}
+                  className={`h-5 px-2 rounded-[2px] font-semibold whitespace-nowrap ${
+                    vm.selectMode === m.id
+                      ? 'bg-[#22D3EE] text-[#0B1114]'
+                      : 'text-[#B6BDC8] hover:text-white'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => vm.selectAllPoints('layer')}
+              className="h-6 px-2 rounded-[3px] bg-[#2B2F36] hover:bg-[#373C45] border border-[#3A404B] font-semibold whitespace-nowrap"
+              title="Select all points on active layer (Ctrl+A)"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              onClick={() => vm.selectAllPoints('all')}
+              className="h-6 px-2 rounded-[3px] bg-[#2B2F36] hover:bg-[#373C45] border border-[#3A404B] whitespace-nowrap"
+              title="Select all points across all unlocked layers"
+            >
+              All Layers
+            </button>
+            <span className="font-mono-tabular text-[#FACC15] px-1 whitespace-nowrap">
+              {vm.selectedPoints.length} pt{vm.selectedPoints.length === 1 ? '' : 's'}
+            </span>
+            {vm.selectedPoints.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={vm.clearPointSelection}
+                  className="h-6 px-1.5 rounded-[3px] bg-[#2B2F36] hover:bg-[#373C45] text-[#9CA3AF] hover:text-white whitespace-nowrap"
+                >
+                  Clear
+                </button>
+                {vm.restBones.length > 0 && (
+                  <>
+                    <select
+                      value={vm.selectedBoneId ?? ''}
+                      onChange={(e) => vm.setSelectedBoneId(e.target.value || null)}
+                      title="Target bone for binding selected points"
+                      className="h-6 bg-[#111214] border border-[#353A44] rounded-[3px] px-1 text-[10px] text-white outline-none focus:border-[#10B981]"
+                    >
+                      {vm.restBones.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => vm.bindSelectedPointsToBone(vm.selectedBoneId)}
+                      className="h-6 px-2 rounded-[3px] bg-[#10B981] hover:bg-[#059669] text-[#052E16] font-bold whitespace-nowrap"
+                      title="Bind all selected points to target bone"
+                    >
+                      Bind ({vm.selectedPoints.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={vm.unbindSelectedPoints}
+                      className="h-6 px-2 rounded-[3px] bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 whitespace-nowrap"
+                    >
+                      Unbind
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={vm.deleteSelectedPoints}
+                  className="h-6 px-1.5 rounded-[3px] bg-red-500/20 hover:bg-red-500/30 text-red-300 flex items-center gap-0.5 whitespace-nowrap"
+                  title="Delete selected points"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Del</span>
+                </button>
+              </>
+            )}
+          </div>
+        ) : vm.activeTool === 'BIND_POINTS' || vm.activeTool === 'UNBIND' || vm.activeTool === 'BIND_LAYER' ? (
+          /* Dedicated Bone Binding Controls */
+          <div className="flex items-center gap-1.5 text-[10px] text-[#D1D5DB] shrink-0">
+            <span className="text-[#9CA3AF]">Bone:</span>
+            <select
+              value={vm.selectedBoneId ?? ''}
+              onChange={(e) => vm.setSelectedBoneId(e.target.value || null)}
+              className="h-6 bg-[#111214] border border-[#353A44] rounded-[3px] px-1.5 text-[10px] text-white outline-none focus:border-[#22D3EE]"
+            >
+              <option value="">None</option>
+              {vm.restBones.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+
+            {vm.activeTool === 'BIND_LAYER' ? (
+              <>
+                <span className="text-[#9CA3AF]">Layer:</span>
+                <span className="text-white font-semibold max-w-[90px] truncate">
+                  {vm.activeLayer?.name ?? 'None'}
+                </span>
+                <button
+                  type="button"
+                  disabled={!vm.activeLayer || !vm.selectedBoneId}
+                  onClick={() =>
+                    vm.activeLayer && vm.selectedBoneId && vm.bindLayerToBone(vm.activeLayer.id, vm.selectedBoneId)
+                  }
+                  className="h-6 px-2 rounded-[3px] bg-[#10B981] hover:bg-[#059669] disabled:opacity-40 text-[#052E16] font-bold whitespace-nowrap"
+                >
+                  Bind Layer
+                </button>
+                {vm.activeLayer?.boundBoneId && (
+                  <button
+                    type="button"
+                    onClick={() => vm.bindLayerToBone(vm.activeLayer!.id, null)}
+                    className="h-6 px-2 rounded-[3px] bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 whitespace-nowrap"
+                  >
+                    Unbind Layer
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => vm.selectAllPoints('layer')}
+                  className="h-6 px-2 rounded-[3px] bg-[#2B2F36] hover:bg-[#373C45] border border-[#3A404B] whitespace-nowrap"
+                >
+                  Select All
+                </button>
+                {vm.activeTool === 'BIND_POINTS' ? (
+                  <button
+                    type="button"
+                    disabled={!vm.selectedBoneId || vm.selectedPoints.length === 0}
+                    onClick={() => vm.bindSelectedPointsToBone(vm.selectedBoneId)}
+                    className="h-6 px-2 rounded-[3px] bg-[#10B981] hover:bg-[#059669] disabled:opacity-40 text-[#052E16] font-bold whitespace-nowrap"
+                  >
+                    Bind Sel ({vm.selectedPoints.length})
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={vm.selectedPoints.length === 0}
+                      onClick={vm.unbindSelectedPoints}
+                      className="h-6 px-2 rounded-[3px] bg-amber-500/25 hover:bg-amber-500/35 disabled:opacity-40 text-amber-100 font-semibold whitespace-nowrap"
+                    >
+                      Release Sel ({vm.selectedPoints.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={vm.releaseAllPointBindings}
+                      className="h-6 px-2 rounded-[3px] bg-red-500/20 hover:bg-red-500/30 text-red-200 whitespace-nowrap"
+                    >
+                      Release All
+                    </button>
+                  </>
+                )}
+                <span className="text-[9px] text-[#9CA3AF] hidden sm:inline whitespace-nowrap">
+                  Tap or drag box on points
+                </span>
+              </>
+            )}
+          </div>
+        ) : vm.activeTool === 'SELECT_SHAPE' ? (
+          <div className="flex items-center gap-2 text-[10px] text-[#D1D5DB] shrink-0">
+            <span className="text-[#9CA3AF]">
+              {vm.selectedShape ? 'Shape selected — pick colors in Style' : 'Tap any shape to select'}
+            </span>
+            {vm.selectedShape && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => vm.applyStyleToSelectedShape()}
+                  className="h-6 px-2 rounded-[3px] bg-[#22D3EE] hover:bg-[#06B6D4] text-[#0B1114] font-bold whitespace-nowrap"
+                >
+                  Apply Style
+                </button>
+                <button
+                  type="button"
+                  onClick={vm.deleteSelectedShape}
+                  className="h-6 px-2 rounded-[3px] bg-red-500/20 hover:bg-red-500/30 text-red-300 flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3 h-3" /> Delete
+                </button>
+              </>
+            )}
+          </div>
         ) : isBoneMode ? (
           /* Bone Constraints Strip matching Screenshot 2 */
           <div className="flex items-center gap-2 text-[10px] text-[#D1D5DB] shrink-0">

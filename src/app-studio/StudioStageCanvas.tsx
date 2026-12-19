@@ -29,6 +29,15 @@ type DragState =
   | { kind: 'shape'; start: StagePoint; current: StagePoint }
   | { kind: 'erase' }
   | { kind: 'move_point'; layerId: string; strokeId: string; pointId: string; pushed: boolean }
+  | { kind: 'move_selected_points'; lastStage: StagePoint; pushed: boolean }
+  | { kind: 'move_shape'; layerId: string; strokeId: string; lastStage: StagePoint; pushed: boolean }
+  | {
+      kind: 'marquee';
+      action: 'select' | 'bind' | 'unbind';
+      start: StagePoint;
+      current: StagePoint;
+      additive: boolean;
+    }
   | { kind: 'add_bone'; start: StagePoint; current: StagePoint }
   | { kind: 'pose_bone'; boneId: string; mode: 'move' | 'rotate'; lastStage: StagePoint; pushed: boolean }
   | { kind: 'reparent_bone'; childId: string; start: StagePoint; current: StagePoint }
@@ -228,38 +237,147 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
     ctx.lineWidth = 1.5 / totalScale;
     ctx.strokeRect(0, 0, vm.character.width, vm.character.height);
 
-    // Classic Moho cyan square vector control points overlay (Screenshot 1)
-    if (vm.showVectors && isPointTool(vm.activeTool) && vm.activeLayer && vm.activeLayer.kind !== 'reference') {
-      const ptSize = 5.5 / totalScale;
-      const bindings = vm.character.pointBindings ?? {};
-      for (const stroke of vm.activeLayer.strokes) {
-        if (stroke.points.length > 1) {
-          ctx.beginPath();
-          ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
-          for (let i = 1; i < stroke.points.length; i++) {
-            ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
+    // Selected Shape highlight halo (for SELECT_SHAPE)
+    if (vm.selectedShape) {
+      const sLayer = vm.character.layers.find((l) => l.id === vm.selectedShape!.layerId);
+      const sStroke = sLayer?.strokes.find((st) => st.id === vm.selectedShape!.strokeId);
+      if (sLayer && sStroke && sStroke.points.length >= 2) {
+        const wPts = sStroke.points.map((pt) => vm.getPointWorldPos(pt, sLayer, pt.id));
+        ctx.save();
+        ctx.beginPath();
+        wPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        if (sStroke.closed) ctx.closePath();
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 3 / totalScale;
+        ctx.setLineDash([7 / totalScale, 4 / totalScale]);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Subtle bounding box around 2+ selected points so users can drag anywhere inside to move the group
+    if (vm.selectedPoints.length >= 2) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      const selIds = new Set(vm.selectedPoints.map((s) => s.pointId));
+      for (const l of vm.character.layers) {
+        if (!l.visible || l.kind === 'reference') continue;
+        for (const st of l.strokes) {
+          for (const p of st.points) {
+            if (!selIds.has(p.id)) continue;
+            const wp = vm.getPointWorldPos(p, l, p.id);
+            if (wp.x < minX) minX = wp.x;
+            if (wp.y < minY) minY = wp.y;
+            if (wp.x > maxX) maxX = wp.x;
+            if (wp.y > maxY) maxY = wp.y;
           }
-          if (stroke.closed) ctx.closePath();
-          ctx.strokeStyle = 'rgba(34, 211, 238, 0.5)';
-          ctx.lineWidth = 1.2 / totalScale;
-          ctx.stroke();
         }
-        for (const pt of stroke.points) {
-          const isSelected = vm.selectedPoint?.pointId === pt.id;
-          const isBound = Boolean(BindPointsHelper.getBoundBoneId(bindings, pt.id));
-          ctx.fillStyle = isSelected ? '#FACC15' : isBound ? '#10B981' : '#22D3EE';
-          ctx.strokeStyle = '#0B1114';
-          ctx.lineWidth = 1 / totalScale;
-          ctx.fillRect(pt.x - ptSize / 2, pt.y - ptSize / 2, ptSize, ptSize);
-          ctx.strokeRect(pt.x - ptSize / 2, pt.y - ptSize / 2, ptSize, ptSize);
+      }
+      if (Number.isFinite(minX)) {
+        const pad = 10 / totalScale;
+        ctx.save();
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.08)';
+        ctx.fillRect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2);
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.8)';
+        ctx.lineWidth = 1.4 / totalScale;
+        ctx.setLineDash([5 / totalScale, 4 / totalScale]);
+        ctx.strokeRect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2);
+        ctx.restore();
+      }
+    }
+
+    // Classic Moho cyan square vector control points overlay (Screenshot 1)
+    // Rendered at TRUE bone-deformed world coordinates so points always follow bones!
+    const selectedPointIds = new Set(vm.selectedPoints.map((p) => p.pointId));
+    const bindings = vm.character.pointBindings ?? {};
+    const showAllLayerPointsForBind =
+      vm.activeTool === 'BIND_POINTS' || vm.activeTool === 'UNBIND';
+
+    if (
+      vm.showVectors &&
+      (isPointTool(vm.activeTool) || showAllLayerPointsForBind)
+    ) {
+      const layersToOverlay =
+        vm.activeLayer && vm.activeLayer.kind !== 'reference'
+          ? [vm.activeLayer]
+          : vm.character.layers.filter((l) => l.visible && !l.locked && l.kind !== 'reference');
+      const ptSize = 6 / totalScale;
+      const boneColorById = new Map(vm.posedBones.map((b) => [b.id, b.color || '#22D3EE']));
+
+      // Draw dashed bone-binding tether lines from selected bone to its bound points
+      const selBone = vm.selectedBoneId ? vm.posedBones.find((b) => b.id === vm.selectedBoneId) : null;
+      if (selBone) {
+        const bx = selBone.x;
+        const by = selBone.y;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.5)';
+        ctx.lineWidth = 1.2 / totalScale;
+        ctx.setLineDash([4 / totalScale, 3 / totalScale]);
+        for (const layer of vm.character.layers) {
+          if (!layer.visible || layer.kind === 'reference') continue;
+          for (const stroke of layer.strokes) {
+            for (const pt of stroke.points) {
+              if (BindPointsHelper.getBoundBoneId(bindings, pt.id) === selBone.id) {
+                const wp = vm.getPointWorldPos(pt, layer, pt.id);
+                ctx.beginPath();
+                ctx.moveTo(bx, by);
+                ctx.lineTo(wp.x, wp.y);
+                ctx.stroke();
+              }
+            }
+          }
+        }
+        ctx.restore();
+      }
+
+      for (const layer of layersToOverlay) {
+        for (const stroke of layer.strokes) {
+          const wPts = stroke.points.map((pt) => vm.getPointWorldPos(pt, layer, pt.id));
+          if (wPts.length > 1) {
+            ctx.beginPath();
+            ctx.moveTo(wPts[0].x, wPts[0].y);
+            for (let i = 1; i < wPts.length; i++) {
+              ctx.lineTo(wPts[i].x, wPts[i].y);
+            }
+            if (stroke.closed) ctx.closePath();
+            ctx.strokeStyle = 'rgba(34, 211, 238, 0.55)';
+            ctx.lineWidth = 1.2 / totalScale;
+            ctx.stroke();
+          }
+          for (let i = 0; i < stroke.points.length; i++) {
+            const pt = stroke.points[i];
+            const wp = wPts[i];
+            const isSelected = selectedPointIds.has(pt.id);
+            const boundBoneId = BindPointsHelper.getBoundBoneId(bindings, pt.id);
+            const boundColor = boundBoneId ? boneColorById.get(boundBoneId) ?? '#10B981' : null;
+            const s = isSelected ? ptSize * 1.35 : ptSize;
+
+            if (boundColor) {
+              ctx.beginPath();
+              ctx.arc(wp.x, wp.y, s * 0.95, 0, Math.PI * 2);
+              ctx.strokeStyle = boundColor;
+              ctx.lineWidth = 1.8 / totalScale;
+              ctx.stroke();
+            }
+
+            ctx.fillStyle = isSelected ? '#FACC15' : boundBoneId ? '#10B981' : '#22D3EE';
+            ctx.strokeStyle = isSelected ? '#0B1114' : '#0B1114';
+            ctx.lineWidth = (isSelected ? 1.5 : 1) / totalScale;
+            ctx.fillRect(wp.x - s / 2, wp.y - s / 2, s, s);
+            ctx.strokeRect(wp.x - s / 2, wp.y - s / 2, s, s);
+          }
         }
       }
     }
 
     // Translucent cyan/teal skeletal bones & circular joints overlay (Screenshot 2)
     if (vm.showBones && vm.posedBones.length > 0) {
+      const layerBoundBoneId = vm.activeLayer?.boundBoneId ?? null;
       for (const bone of vm.posedBones) {
         const isSelected = bone.id === vm.selectedBoneId;
+        const isLayerBound = bone.id === layerBoundBoneId;
         const poly = getBonePolygonPoints(bone);
 
         // Optional bone strength envelope
@@ -287,18 +405,26 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
         ctx.beginPath();
         poly.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
         ctx.closePath();
-        ctx.fillStyle = isSelected ? 'rgba(34, 211, 238, 0.42)' : 'rgba(34, 211, 238, 0.22)';
+        ctx.fillStyle = isSelected
+          ? 'rgba(34, 211, 238, 0.44)'
+          : isLayerBound
+            ? 'rgba(16, 185, 129, 0.35)'
+            : 'rgba(34, 211, 238, 0.22)';
         ctx.fill();
-        ctx.strokeStyle = isSelected ? '#F0FDFA' : bone.color || '#22D3EE';
-        ctx.lineWidth = (isSelected ? 2.4 : 1.7) / totalScale;
+        ctx.strokeStyle = isSelected
+          ? '#F0FDFA'
+          : isLayerBound
+            ? '#34D399'
+            : bone.color || '#22D3EE';
+        ctx.lineWidth = (isSelected || isLayerBound ? 2.5 : 1.7) / totalScale;
         ctx.stroke();
 
         // Joint base circle
         ctx.beginPath();
         ctx.arc(bone.x, bone.y, (isSelected ? 6.5 : 4.8) / totalScale, 0, Math.PI * 2);
-        ctx.fillStyle = isSelected ? '#22D3EE' : '#0B1114';
+        ctx.fillStyle = isSelected ? '#22D3EE' : isLayerBound ? '#10B981' : '#0B1114';
         ctx.fill();
-        ctx.strokeStyle = isSelected ? '#FFFFFF' : bone.color || '#22D3EE';
+        ctx.strokeStyle = isSelected ? '#FFFFFF' : isLayerBound ? '#A7F3D0' : bone.color || '#22D3EE';
         ctx.lineWidth = 1.8 / totalScale;
         ctx.stroke();
 
@@ -308,6 +434,26 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
         ctx.arc(tip.x, tip.y, 3.2 / totalScale, 0, Math.PI * 2);
         ctx.fillStyle = isSelected ? '#FFFFFF' : 'rgba(34, 211, 238, 0.85)';
         ctx.fill();
+
+        // Small crisp bone name badge when BIND_LAYER / SELECT_BONE / BIND_POINTS is active
+        if (
+          (isSelected || isLayerBound || vm.activeTool === 'BIND_LAYER') &&
+          (vm.activeTool === 'BIND_LAYER' || vm.activeTool === 'BIND_POINTS' || vm.activeTool === 'SELECT_BONE')
+        ) {
+          const midX = (bone.x + tip.x) / 2;
+          const midY = (bone.y + tip.y) / 2;
+          const label = isLayerBound ? `${bone.name} (Layer)` : bone.name;
+          ctx.save();
+          ctx.font = `bold ${Math.round(11 / totalScale)}px sans-serif`;
+          const tw = ctx.measureText(label).width;
+          const px = 4 / totalScale;
+          const py = 2 / totalScale;
+          ctx.fillStyle = isLayerBound ? 'rgba(6, 78, 59, 0.88)' : 'rgba(15, 23, 42, 0.82)';
+          ctx.fillRect(midX - tw / 2 - px, midY - 12 / totalScale - py, tw + px * 2, 14 / totalScale + py);
+          ctx.fillStyle = isLayerBound ? '#6EE7B7' : '#E0F2FE';
+          ctx.fillText(label, midX - tw / 2, midY - 2 / totalScale);
+          ctx.restore();
+        }
 
         // Dashed parent link line if bone isn't touching parent tip
         if (bone.parentId) {
@@ -328,6 +474,30 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
           }
         }
       }
+    }
+
+    // Live Marquee Selection / Bind / Unbind Box
+    if (drag?.kind === 'marquee') {
+      const x = Math.min(drag.start.x, drag.current.x);
+      const y = Math.min(drag.start.y, drag.current.y);
+      const w = Math.abs(drag.current.x - drag.start.x);
+      const h = Math.abs(drag.current.y - drag.start.y);
+      const stroke =
+        drag.action === 'bind' ? '#10B981' : drag.action === 'unbind' ? '#F59E0B' : '#22D3EE';
+      const fill =
+        drag.action === 'bind'
+          ? 'rgba(16, 185, 129, 0.16)'
+          : drag.action === 'unbind'
+            ? 'rgba(245, 158, 11, 0.16)'
+            : 'rgba(34, 211, 238, 0.16)';
+      ctx.save();
+      ctx.fillStyle = fill;
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.8 / totalScale;
+      ctx.setLineDash([5 / totalScale, 4 / totalScale]);
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
     }
 
     // Live Bone creation / reparenting preview arrows
@@ -419,6 +589,9 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
     vm.totalFrames,
     vm.selectedBoneId,
     vm.selectedPoint,
+    vm.selectedPoints,
+    vm.selectedShape,
+    vm.getPointWorldPos,
     vm.showBones,
     vm.showVectors,
     vm.onionSkinEnabled,
@@ -541,8 +714,28 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
       vm.deleteShapeAtPoint(pt);
       return;
     }
-    if (tool === 'EYEDROPPER' || tool === 'SELECT_SHAPE') {
-      vm.pickStyleAtPoint(pt, tool === 'SELECT_SHAPE');
+    if (tool === 'EYEDROPPER') {
+      vm.pickStyleAtPoint(pt, false);
+      return;
+    }
+    if (tool === 'SELECT_SHAPE') {
+      const hitShape = vm.hitTestShapeAtPoint(pt);
+      if (hitShape) {
+        vm.pickStyleAtPoint(pt, true);
+        if (!hitShape.locked) {
+          dragRef.current = {
+            kind: 'move_shape',
+            layerId: hitShape.layerId,
+            strokeId: hitShape.strokeId,
+            lastStage: pt,
+            pushed: false,
+          };
+        } else {
+          vm.showToast(`"${hitShape.name}" is locked`);
+        }
+      } else {
+        vm.setSelectedShape(null);
+      }
       return;
     }
     if (tool === 'CURVE_WIDTH') {
@@ -558,14 +751,71 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
       return;
     }
     if (tool === 'SELECT_POINTS' || tool === 'TRANSFORM_POINTS') {
-      const hitPt = vm.findNearestPoint(pt, 20);
+      const hitPt = vm.findNearestPoint(pt, 22);
+      const isAdditive = e.shiftKey || vm.selectMode === 'multi';
+
       if (hitPt) {
-        vm.setSelectedPoint({ layerId: hitPt.layerId, strokeId: hitPt.strokeId, pointId: hitPt.pointId });
-        if (tool === 'TRANSFORM_POINTS') {
+        const ref = { layerId: hitPt.layerId, strokeId: hitPt.strokeId, pointId: hitPt.pointId };
+        const alreadySelected = vm.selectedPoints.some((p) => p.pointId === hitPt.pointId);
+
+        if (isAdditive && tool === 'SELECT_POINTS') {
+          vm.togglePointInSelection(ref);
+          return;
+        }
+        if (isAdditive && tool === 'TRANSFORM_POINTS') {
+          if (!alreadySelected) vm.togglePointInSelection(ref);
+          dragRef.current = { kind: 'move_selected_points', lastStage: pt, pushed: false };
+          return;
+        }
+
+        // Direct drag on ANY selected or hit point moves it right away (single or multi group!)
+        if (alreadySelected && vm.selectedPoints.length > 1) {
+          dragRef.current = { kind: 'move_selected_points', lastStage: pt, pushed: false };
+        } else {
+          vm.setSelectedPoint(ref);
           dragRef.current = { kind: 'move_point', ...hitPt, pushed: false };
         }
+        return;
+      }
+
+      // If 2+ points are selected, dragging inside their bounding box drags the entire group!
+      if (vm.selectedPoints.length >= 2 && !isAdditive) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        const selIds = new Set(vm.selectedPoints.map((s) => s.pointId));
+        for (const l of vm.character.layers) {
+          if (!l.visible || l.kind === 'reference') continue;
+          for (const st of l.strokes) {
+            for (const p of st.points) {
+              if (!selIds.has(p.id)) continue;
+              const wp = vm.getPointWorldPos(p, l, p.id);
+              if (wp.x < minX) minX = wp.x;
+              if (wp.y < minY) minY = wp.y;
+              if (wp.x > maxX) maxX = wp.x;
+              if (wp.y > maxY) maxY = wp.y;
+            }
+          }
+        }
+        if (pt.x >= minX - 12 && pt.x <= maxX + 12 && pt.y >= minY - 12 && pt.y <= maxY + 12) {
+          dragRef.current = { kind: 'move_selected_points', lastStage: pt, pushed: false };
+          return;
+        }
+      }
+
+      // Empty stage drag starts a marquee box selection!
+      if (vm.selectMode === 'box' || tool === 'SELECT_POINTS' || tool === 'TRANSFORM_POINTS') {
+        dragRef.current = {
+          kind: 'marquee',
+          action: 'select',
+          start: pt,
+          current: pt,
+          additive: isAdditive,
+        };
+        setRenderTick((t) => t + 1);
       } else {
-        vm.setSelectedPoint(null);
+        vm.clearPointSelection();
       }
       return;
     }
@@ -616,18 +866,52 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
     }
     if (tool === 'BIND_POINTS') {
       const hitPt = vm.findNearestPoint(pt, 22);
-      if (hitPt) vm.bindPointToSelectedBone(hitPt.pointId);
+      if (hitPt) {
+        vm.bindPointToSelectedBone(hitPt.pointId);
+        vm.setSelectedPoint({ layerId: hitPt.layerId, strokeId: hitPt.strokeId, pointId: hitPt.pointId });
+      } else {
+        dragRef.current = {
+          kind: 'marquee',
+          action: 'bind',
+          start: pt,
+          current: pt,
+          additive: false,
+        };
+        setRenderTick((t) => t + 1);
+      }
       return;
     }
     if (tool === 'UNBIND') {
       const hitPt = vm.findNearestPoint(pt, 22);
-      if (hitPt) vm.unbindPoint(hitPt.pointId);
+      if (hitPt) {
+        vm.unbindPoint(hitPt.pointId);
+      } else {
+        dragRef.current = {
+          kind: 'marquee',
+          action: 'unbind',
+          start: pt,
+          current: pt,
+          additive: false,
+        };
+        setRenderTick((t) => t + 1);
+      }
       return;
     }
     if (tool === 'BIND_LAYER') {
-      const bone = vm.findNearestBone(pt, 32);
-      if (bone && vm.activeLayer) {
+      const bone = vm.findNearestBone(pt, 36);
+      if (!vm.activeLayer) {
+        vm.showToast('Select a vector layer first');
+        return;
+      }
+      if (vm.activeLayer.kind === 'reference') {
+        vm.showToast('Reference layers cannot be bound to bones');
+        return;
+      }
+      if (bone) {
+        vm.setSelectedBoneId(bone.id);
         vm.bindLayerToBone(vm.activeLayer.id, bone.id);
+      } else {
+        vm.showToast('Tap directly on a bone to bind the active layer');
       }
     }
   };
@@ -669,6 +953,35 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
         drag.pushed = true;
       }
       vm.moveVectorPointLive(drag.layerId, drag.strokeId, drag.pointId, pt);
+      return;
+    }
+    if (drag.kind === 'move_selected_points') {
+      if (!drag.pushed) {
+        vm.pushSnapshotOnly(`Moved ${vm.selectedPoints.length} Points`);
+        drag.pushed = true;
+      }
+      vm.moveSelectedPointsLive({
+        x: pt.x - drag.lastStage.x,
+        y: pt.y - drag.lastStage.y,
+      });
+      drag.lastStage = pt;
+      return;
+    }
+    if (drag.kind === 'move_shape') {
+      const dx = pt.x - drag.lastStage.x;
+      const dy = pt.y - drag.lastStage.y;
+      if (Math.hypot(dx, dy) < 0.25 && !drag.pushed) return;
+      if (!drag.pushed) {
+        vm.pushSnapshotOnly('Shape Moved');
+        drag.pushed = true;
+      }
+      vm.moveShapeLive(drag.layerId, drag.strokeId, { x: dx, y: dy });
+      drag.lastStage = pt;
+      return;
+    }
+    if (drag.kind === 'marquee') {
+      drag.current = pt;
+      setRenderTick((t) => t + 1);
       return;
     }
     if (drag.kind === 'add_bone') {
@@ -776,6 +1089,19 @@ export const StudioStageCanvas: React.FC<StudioStageCanvasProps> = ({ vm }) => {
       });
     } else if (drag.kind === 'shape') {
       vm.addShapeFromDrag(drag.start, drag.current);
+    } else if (drag.kind === 'marquee') {
+      const dragDist = distanceBetween(drag.start, drag.current);
+      if (dragDist < 6) {
+        if (drag.action === 'select' && !drag.additive) {
+          vm.clearPointSelection();
+        }
+      } else if (drag.action === 'select') {
+        vm.selectPointsInRect(drag.start, drag.current, drag.additive);
+      } else if (drag.action === 'bind') {
+        vm.bindPointsInRect(drag.start, drag.current);
+      } else if (drag.action === 'unbind') {
+        vm.unbindPointsInRect(drag.start, drag.current);
+      }
     } else if (drag.kind === 'add_bone') {
       vm.addBoneFromDrag(drag.start, drag.current);
     } else if (drag.kind === 'reparent_bone') {

@@ -57,8 +57,14 @@ export const StudioRightDock: React.FC<StudioRightDockProps> = ({
     if (activeSwatchTarget === 'fill') {
       vm.setFillColor(hex);
       vm.setFillEnabled(true);
+      if (vm.selectedShape) {
+        vm.applyStyleToSelectedShape({ fillColor: hex });
+      }
     } else {
       vm.setStrokeColor(hex);
+      if (vm.selectedShape) {
+        vm.applyStyleToSelectedShape({ color: hex });
+      }
     }
   };
 

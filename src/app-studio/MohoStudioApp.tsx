@@ -47,6 +47,26 @@ export const MohoStudioApp: React.FC<MohoStudioAppProps> = ({ onOpenVoiceApp }) 
         vm.redo();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        vm.selectAllPoints('layer');
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (vm.selectedPoints.length > 0) {
+          e.preventDefault();
+          vm.deleteSelectedPoints();
+        } else if (vm.selectedShape) {
+          e.preventDefault();
+          vm.deleteSelectedShape();
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        vm.clearPointSelection();
+        vm.setSelectedShape(null);
+        return;
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         vm.setIsPlaying((p) => !p);
